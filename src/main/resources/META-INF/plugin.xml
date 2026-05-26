@@ -1,0 +1,19 @@
+<idea-plugin>
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="Stock Quotes"
+                    secondary="true"
+                    anchor="right"
+                    factoryClass="com.stockplugin.ui.StockToolWindowFactory"/>
+
+        <applicationService serviceImplementation="com.stockplugin.service.WatchlistService"/>
+        <applicationService serviceImplementation="com.stockplugin.service.StockSettingsService"/>
+        <applicationService serviceImplementation="com.stockplugin.service.StockQuoteService"/>
+
+        <applicationConfigurable parentId="tools"
+                                 instance="com.stockplugin.ui.StockSettingsConfigurable"
+                                 id="com.stockplugin.settings"
+                                 displayName="Stock Quote Settings"/>
+    </extensions>
+</idea-plugin>

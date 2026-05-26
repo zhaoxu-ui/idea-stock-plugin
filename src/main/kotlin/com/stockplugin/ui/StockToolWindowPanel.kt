@@ -1,0 +1,252 @@
+package com.stockplugin.ui
+
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextField
+import com.stockplugin.data.StockQuote
+import com.stockplugin.data.StockSearchResult
+import com.stockplugin.service.StockQuoteService
+import com.stockplugin.service.StockRefreshScheduler
+import com.stockplugin.service.StockSettingsListener
+import com.stockplugin.service.StockSettingsService
+import com.stockplugin.service.WatchlistService
+import kotlinx.coroutines.*
+import java.awt.BorderLayout
+import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.event.KeyAdapter
+import java.awt.event.KeyEvent
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.*
+
+class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
+
+    private val watchlistService = WatchlistService.getInstance()
+    private val quoteService = StockQuoteService.getInstance()
+    private val settingsService = StockSettingsService.getInstance()
+    private val scheduler = StockRefreshScheduler()
+    private val settingsConnection = ApplicationManager.getApplication().messageBus.connect()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val searchField = JBTextField().apply {
+        emptyText.text = "搜索股票：代码、名称或拼音"
+        preferredSize = Dimension(200, 30)
+    }
+    private val addButton = JButton("添加")
+    private val removeButton = JButton("删除")
+    private val refreshButton = JButton("刷新")
+
+    private val watchlistTable = WatchlistTable()
+    private val detailPanel = StockDetailPanel()
+    private val chartPanel = StockChartPanel()
+
+    private val quotes = mutableMapOf<String, StockQuote>()
+    private val refreshing = AtomicBoolean(false)
+    private var disposed = false
+
+    // 搜索弹出框
+    private val popupMenu = JPopupMenu()
+    private var searchJob: Job? = null
+
+    init {
+        buildUI()
+        setupListeners()
+        loadInitialData()
+        startAutoRefresh()
+    }
+
+    private fun buildUI() {
+        val toolBar = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+        toolBar.add(searchField)
+        toolBar.add(addButton)
+        toolBar.add(removeButton)
+        toolBar.add(refreshButton)
+        add(toolBar, BorderLayout.NORTH)
+
+        val splitPane = JSplitPane(JSplitPane.VERTICAL_SPLIT)
+        splitPane.resizeWeight = 0.35
+        splitPane.dividerLocation = 200
+
+        val tableScroll = JBScrollPane(watchlistTable)
+        splitPane.topComponent = tableScroll
+
+        val bottomPanel = JPanel(BorderLayout())
+        val detailScroll = JBScrollPane(detailPanel)
+        val splitBottom = JSplitPane(JSplitPane.VERTICAL_SPLIT)
+        splitBottom.resizeWeight = 0.3
+        splitBottom.dividerLocation = 120
+        splitBottom.topComponent = detailScroll
+        splitBottom.bottomComponent = chartPanel
+        bottomPanel.add(splitBottom, BorderLayout.CENTER)
+
+        splitPane.bottomComponent = bottomPanel
+        add(splitPane, BorderLayout.CENTER)
+    }
+
+    private fun setupListeners() {
+        // 搜索框实时联想
+        searchField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent?) = doSearch()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent?) = doSearch()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent?) = doSearch()
+        })
+
+        searchField.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                if (e.keyCode == KeyEvent.VK_ENTER) {
+                    popupMenu.isVisible = false
+                    addStock()
+                } else if (e.keyCode == KeyEvent.VK_ESCAPE) {
+                    popupMenu.isVisible = false
+                }
+            }
+        })
+
+        addButton.addActionListener {
+            popupMenu.isVisible = false
+            addStock()
+        }
+        removeButton.addActionListener { removeSelectedStock() }
+        refreshButton.addActionListener { refreshAll() }
+
+        watchlistTable.onStockSelected = { symbol ->
+            val quote = quotes[symbol]
+            detailPanel.updateQuote(quote)
+            chartPanel.loadCharts(symbol, quote?.name ?: symbol)
+        }
+
+        scheduler.setRefreshCallback { refreshAll() }
+        settingsConnection.subscribe(StockSettingsListener.TOPIC, object : StockSettingsListener {
+            override fun settingsChanged() {
+                if (disposed) return
+                scheduler.restart()
+                refreshAll()
+            }
+        })
+    }
+
+    private fun doSearch() {
+        val keyword = searchField.text.trim()
+        if (keyword.length < 1) {
+            popupMenu.isVisible = false
+            return
+        }
+
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            delay(300) // 防抖 300ms
+            val results = quoteService.search(keyword)
+            if (disposed || results.isEmpty()) return@launch
+
+            ApplicationManager.getApplication().invokeLater {
+                if (disposed) return@invokeLater
+                showSearchResults(results)
+            }
+        }
+    }
+
+    private fun showSearchResults(results: List<StockSearchResult>) {
+        popupMenu.removeAll()
+        results.take(10).forEach { item ->
+            val display = "${item.symbol} - ${item.name} (${item.market})"
+            val menuItem = JMenuItem(display)
+            menuItem.addActionListener {
+                searchField.text = item.symbol
+                popupMenu.isVisible = false
+                addStock()
+            }
+            popupMenu.add(menuItem)
+        }
+        popupMenu.pack()
+        popupMenu.show(searchField, 0, searchField.height)
+    }
+
+    private fun loadInitialData() {
+        val symbols = watchlistService.watchlist
+        if (symbols.isEmpty()) return
+        refreshAll()
+    }
+
+    private fun addStock() {
+        val symbol = searchField.text.trim().uppercase()
+        if (symbol.isEmpty()) return
+
+        scope.launch {
+            val result = quoteService.getQuote(symbol)
+            if (disposed) return@launch
+            ApplicationManager.getApplication().invokeLater {
+                if (disposed) return@invokeLater
+                result.onSuccess {
+                    watchlistService.addSymbol(symbol)
+                    searchField.text = ""
+                    refreshAll()
+                }.onFailure {
+                    Messages.showErrorDialog(
+                        this@StockToolWindowPanel,
+                        "无法查询: $symbol\n${it.message}",
+                        "添加失败"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun removeSelectedStock() {
+        val symbol = watchlistTable.getSelectedSymbol() ?: return
+        val confirmed = Messages.showYesNoDialog(
+            this, "确认删除 $symbol ？", "删除自选股", Messages.getQuestionIcon()
+        )
+        if (confirmed == Messages.YES) {
+            watchlistService.removeSymbol(symbol)
+            quotes.remove(symbol)
+            detailPanel.updateQuote(null)
+            chartPanel.clearChart()
+            refreshTable()
+        }
+    }
+
+    private fun refreshAll() {
+        if (!refreshing.compareAndSet(false, true)) return
+
+        scope.launch {
+            val symbols = watchlistService.watchlist
+            val results = quoteService.refreshAllQuotes(symbols)
+            if (disposed) { refreshing.set(false); return@launch }
+            ApplicationManager.getApplication().invokeLater {
+                if (!disposed) {
+                    results.forEach { (symbol, result) ->
+                        result.onSuccess { quotes[symbol] = it }
+                            .onFailure { println("[StockPlugin] refresh $symbol failed: ${it.message}") }
+                    }
+                    refreshTable()
+                    val selected = watchlistTable.getSelectedSymbol()
+                    if (selected != null) {
+                        detailPanel.updateQuote(quotes[selected])
+                    }
+                }
+                refreshing.set(false)
+            }
+        }
+    }
+
+    private fun refreshTable() {
+        val sortedQuotes = watchlistService.watchlist.mapNotNull { quotes[it] }
+        watchlistTable.updateQuotes(sortedQuotes)
+    }
+
+    private fun startAutoRefresh() {
+        if (settingsService.autoRefresh) {
+            scheduler.start(settingsService.refreshIntervalSeconds)
+        }
+    }
+
+    fun dispose() {
+        disposed = true
+        settingsConnection.disconnect()
+        scheduler.destroy()
+        scope.cancel()
+        chartPanel.dispose()
+    }
+}

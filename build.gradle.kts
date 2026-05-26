@@ -1,0 +1,67 @@
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform
+
+plugins {
+    id("java")
+    id("org.jetbrains.kotlin.jvm") version "2.0.21"
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.0.21"
+    id("org.jetbrains.intellij.platform") version "2.16.0"
+    id("org.jetbrains.intellij.platform.settings") version "2.16.0" apply false
+}
+
+group = "com.stockplugin"
+version = "1.0.0"
+
+repositories {
+    mavenCentral()
+    intellijPlatform {
+        defaultRepositories()
+    }
+}
+
+kotlin {
+    jvmToolchain(17)
+    compilerOptions {
+        freeCompilerArgs.add("-Xskip-metadata-version-check")
+    }
+}
+
+dependencies {
+    intellijPlatform {
+        local("/Applications/IntelliJ IDEA.app")
+        testFramework(Platform)
+    }
+
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.7.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.2")
+    implementation("io.ktor:ktor-client-core:2.3.7")
+    implementation("io.ktor:ktor-client-cio:2.3.7")
+    implementation("io.ktor:ktor-client-content-negotiation:2.3.7")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:2.3.7")
+}
+
+intellijPlatform {
+    pluginConfiguration {
+        id = "com.stockplugin.idea-stock"
+        name = "Stock Quote Viewer"
+        version = "1.0.0"
+        vendor {
+            name = "StockPlugin"
+        }
+        description = """
+            A plugin for viewing stock quotes inside IntelliJ IDEA.
+            <ul>
+                <li>Manage a watchlist of favorite stocks</li>
+                <li>View real-time prices and change percentages</li>
+                <li>View detailed charts (Intraday, Daily/Weekly/Monthly K-Line) powered by ECharts</li>
+                <li>Configurable auto-refresh, color schemes, and data source</li>
+            </ul>
+        """.trimIndent()
+        ideaVersion {
+            sinceBuild = "242"
+            untilBuild = "253.*"
+        }
+    }
+
+    buildSearchableOptions = false
+}
