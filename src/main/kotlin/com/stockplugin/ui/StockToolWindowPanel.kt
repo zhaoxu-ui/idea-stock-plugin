@@ -194,7 +194,15 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
     }
 
     private fun removeSelectedStock() {
-        val symbol = watchlistTable.getSelectedSymbol() ?: return
+        val symbol = watchlistTable.getSelectedSymbol()
+        if (symbol == null) {
+            Messages.showInfoMessage(
+                this,
+                "请先在上方自选股列表中单击选中一行，再点击删除。",
+                "未选中股票"
+            )
+            return
+        }
         val confirmed = Messages.showYesNoDialog(
             this, "确认删除 $symbol ？", "删除自选股", Messages.getQuestionIcon()
         )
@@ -232,8 +240,27 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
     }
 
     private fun refreshTable() {
-        val sortedQuotes = watchlistService.watchlist.mapNotNull { quotes[it] }
+        val sortedQuotes = watchlistService.watchlist.map { symbol ->
+            quotes[symbol] ?: emptyQuote(symbol)
+        }
         watchlistTable.updateQuotes(sortedQuotes)
+    }
+
+    private fun emptyQuote(symbol: String): StockQuote {
+        return StockQuote(
+            symbol = symbol,
+            name = symbol,
+            price = 0.0,
+            change = 0.0,
+            changePercent = 0.0,
+            open = 0.0,
+            high = 0.0,
+            low = 0.0,
+            previousClose = 0.0,
+            volume = 0L,
+            amount = 0.0,
+            updatedAt = "--"
+        )
     }
 
     private fun startAutoRefresh() {

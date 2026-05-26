@@ -34,22 +34,43 @@ class WatchlistTable : JBTable(WatchlistTableModel()) {
 
         selectionModel.addListSelectionListener {
             if (!it.valueIsAdjusting) {
-                val row = selectedRow
-                if (row >= 0 && row < model.quotes.size) {
-                    onStockSelected?.invoke(model.quotes[row].symbol)
+                val modelRow = selectedModelRow()
+                if (modelRow >= 0 && modelRow < model.quotes.size) {
+                    onStockSelected?.invoke(model.quotes[modelRow].symbol)
                 }
             }
         }
     }
 
     fun updateQuotes(quotes: List<StockQuote>) {
+        val selectedSymbol = getSelectedSymbol()
         model.quotes = quotes
         model.fireTableDataChanged()
+        if (selectedSymbol != null) {
+            selectSymbol(selectedSymbol)
+        }
     }
 
     fun getSelectedSymbol(): String? {
+        val modelRow = selectedModelRow()
+        return if (modelRow >= 0 && modelRow < model.quotes.size) model.quotes[modelRow].symbol else null
+    }
+
+    fun selectSymbol(symbol: String) {
+        val modelRow = model.quotes.indexOfFirst { it.symbol == symbol }
+        if (modelRow < 0) {
+            clearSelection()
+            return
+        }
+        val viewRow = convertRowIndexToView(modelRow)
+        if (viewRow >= 0) {
+            selectionModel.setSelectionInterval(viewRow, viewRow)
+        }
+    }
+
+    private fun selectedModelRow(): Int {
         val row = selectedRow
-        return if (row >= 0 && row < model.quotes.size) model.quotes[row].symbol else null
+        return if (row >= 0) convertRowIndexToModel(row) else -1
     }
 }
 

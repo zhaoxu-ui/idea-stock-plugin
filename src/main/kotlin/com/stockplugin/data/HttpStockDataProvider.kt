@@ -1,25 +1,22 @@
 package com.stockplugin.data
 
-import io.ktor.client.*
-import io.ktor.client.engine.cio.*
-import io.ktor.client.plugins.*
-import io.ktor.client.request.*
-import io.ktor.client.statement.*
-import io.ktor.http.*
+import io.ktor.http.encodeURLParameter
 import kotlinx.serialization.json.*
-import java.time.LocalDate
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
 import java.time.format.DateTimeFormatter
 
 class HttpStockDataProvider : StockDataProvider {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    private val client = HttpClient(CIO) {
-        install(HttpTimeout) {
-            requestTimeoutMillis = 10_000
-            connectTimeoutMillis = 5_000
-        }
-    }
+    private val client = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(5))
+        .followRedirects(HttpClient.Redirect.NORMAL)
+        .build()
 
     // ---- secid 计算 ----
     // 沪市(6/5开头6位) -> 1.xxx
@@ -44,8 +41,8 @@ class HttpStockDataProvider : StockDataProvider {
             val url = "https://searchapi.eastmoney.com/api/suggest/get" +
                     "?input=${keyword.encodeURLParameter()}" +
                     "&type=14&token=D43BF722C8E33BDC906FB84D85E326E8&count=20"
-            val body = client.get(url).bodyAsText()
-            val root = json.parseToJsonElement(body).jsonObject
+            val body = getBody(listOf(url), keyword)
+            val root = parseJsonObject(body)
             val items = root["QuotationCodeTable"]?.jsonObject?.get("Data")?.jsonArray ?: return emptyList()
             items.mapNotNull { elem ->
                 val obj = elem.jsonObject
@@ -67,16 +64,22 @@ class HttpStockDataProvider : StockDataProvider {
 
     // ---- 实时报价 ----
     override suspend fun getQuote(symbol: String): StockQuote {
-        val secid = toSecid(symbol)
-        val url = "https://push2.eastmoney.com/api/qt/stock/get" +
-                "?secid=$secid" +
+        val normalized = symbol.trim().uppercase()
+        val secid = toSecid(normalized)
+        val query = "?secid=$secid" +
                 "&fields=f43,f44,f45,f46,f47,f48,f57,f58,f60,f169,f170" +
                 "&ut=fa5fd1943c7b386f172d6893dbfba10b"
-        val body = client.get(url).bodyAsText()
-        val root = json.parseToJsonElement(body).jsonObject
-        val d = root["data"]?.jsonObject ?: throw RuntimeException("无数据: $symbol")
+        val body = getBody(
+            listOf(
+                "https://push2delay.eastmoney.com/api/qt/stock/get$query",
+                "https://push2.eastmoney.com/api/qt/stock/get$query"
+            ),
+            normalized
+        )
+        val root = parseJsonObject(body)
+        val d = root["data"]?.jsonObject ?: throw RuntimeException("无数据: $normalized")
 
-        val name = d.str("f58") ?: symbol
+        val name = d.str("f58") ?: normalized
         val rawPrice = d.int("f43")
         val prevClose = d.int("f60").let { if (it != 0) it / 100.0 else 0.0 }
         val price = rawPrice.let { if (it > 0) it / 100.0 else prevClose }
@@ -88,10 +91,10 @@ class HttpStockDataProvider : StockDataProvider {
         val change = price - prevClose
         val changePercent = if (prevClose > 0) (change / prevClose) * 100 else 0.0
 
-        if (prevClose <= 0.0 && price <= 0.0) throw RuntimeException("未找到股票: $symbol")
+        if (prevClose <= 0.0 && price <= 0.0) throw RuntimeException("未找到股票: $normalized")
 
         return StockQuote(
-            symbol = symbol,
+            symbol = normalized,
             name = name,
             price = price,
             change = change,
@@ -108,28 +111,52 @@ class HttpStockDataProvider : StockDataProvider {
 
     // ---- K 线 ----
     override suspend fun getKLine(symbol: String, period: KLinePeriod): List<KLinePoint> {
+        val normalized = symbol.trim().uppercase()
+        val lmt = when (period) {
+            KLinePeriod.DAY -> 60
+            KLinePeriod.WEEK -> 52
+            KLinePeriod.MONTH -> 24
+        }
+        var eastMoneyError: Exception? = null
+
+        try {
+            val points = getEastMoneyKLine(normalized, period, lmt)
+            if (points.isNotEmpty()) return points
+        } catch (e: Exception) {
+            eastMoneyError = e
+        }
+
+        val fallback = getTencentKLine(normalized, period, lmt)
+        if (fallback.isNotEmpty()) return fallback
+
+        if (eastMoneyError != null) throw RuntimeException("K线无数据: $normalized", eastMoneyError)
+        return emptyList()
+    }
+
+    private suspend fun getEastMoneyKLine(symbol: String, period: KLinePeriod, lmt: Int): List<KLinePoint> {
         val secid = toSecid(symbol)
         val klt = when (period) {
             KLinePeriod.DAY -> 101
             KLinePeriod.WEEK -> 102
             KLinePeriod.MONTH -> 103
         }
-        val lmt = when (period) {
-            KLinePeriod.DAY -> 60
-            KLinePeriod.WEEK -> 52
-            KLinePeriod.MONTH -> 24
-        }
-        val url = "https://push2his.eastmoney.com/api/qt/stock/kline/get" +
-                "?secid=$secid&fields1=f1,f2,f3,f4,f5,f6" +
+        val query = "?cb=stockPlugin&secid=$secid&fields1=f1,f2,f3,f4,f5,f6" +
                 "&fields2=f51,f52,f53,f54,f55,f56,f57" +
                 "&klt=$klt&fqt=1&end=20500101&lmt=$lmt" +
                 "&ut=fa5fd1943c7b386f172d6893dbfba10b"
-        val body = client.get(url).bodyAsText()
-        val root = json.parseToJsonElement(body).jsonObject
+        val body = getBody(
+            listOf(
+                "https://push2his.eastmoney.com/api/qt/stock/kline/get$query",
+                "https://push2his.eastmoney.com/api/qt/stock/kline/get${query.replace("?cb=stockPlugin&", "?beg=0&")}"
+            ),
+            symbol
+        )
+        val root = parseJsonObject(body)
         val klines = root["data"]?.jsonObject?.get("klines")?.jsonArray ?: return emptyList()
 
-        return klines.map { elem ->
+        return klines.takeLast(lmt).mapNotNull { elem ->
             val parts = elem.jsonPrimitive.content.split(",")
+            if (parts.size < 6) return@mapNotNull null
             // date,open,close,high,low,volume,amount,changePercent
             KLinePoint(
                 time = parts[0],
@@ -142,19 +169,81 @@ class HttpStockDataProvider : StockDataProvider {
         }
     }
 
+    private suspend fun getTencentKLine(symbol: String, period: KLinePeriod, lmt: Int): List<KLinePoint> {
+        val marketSymbol = toTencentSymbol(symbol) ?: return emptyList()
+        val scale = when (period) {
+            KLinePeriod.DAY -> "day"
+            KLinePeriod.WEEK -> "week"
+            KLinePeriod.MONTH -> "month"
+        }
+        val key = "qfq$scale"
+        val url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get" +
+                "?param=$marketSymbol,$scale,,,$lmt,qfq"
+        val body = getBody(listOf(url), symbol)
+        val root = parseJsonObject(body)
+        val rows = root["data"]
+            ?.jsonObject
+            ?.get(marketSymbol)
+            ?.jsonObject
+            ?.get(key)
+            ?.jsonArray
+            ?: return emptyList()
+
+        return rows.takeLast(lmt).mapNotNull { elem ->
+            val values = elem.jsonArray.take(6).map { it.jsonPrimitive.content }
+            if (values.size < 6) return@mapNotNull null
+            KLinePoint(
+                time = values[0],
+                open = values[1].toDoubleOrNull() ?: 0.0,
+                close = values[2].toDoubleOrNull() ?: 0.0,
+                high = values[3].toDoubleOrNull() ?: 0.0,
+                low = values[4].toDoubleOrNull() ?: 0.0,
+                volume = values[5].toDoubleOrNull()?.toLong() ?: 0L
+            )
+        }
+    }
+
+    private fun toTencentSymbol(symbol: String): String? {
+        return when {
+            symbol.length == 6 && symbol.all { it.isDigit() } ->
+                if (symbol.startsWith("6") || symbol.startsWith("5")) "sh$symbol" else "sz$symbol"
+            symbol.length == 5 && symbol.all { it.isDigit() } -> "hk$symbol"
+            else -> null
+        }
+    }
+
     // ---- 分时 ----
     override suspend fun getIntraday(symbol: String): List<IntradayPoint> {
+        val normalized = symbol.trim().uppercase()
+        var eastMoneyError: Exception? = null
+
+        try {
+            val points = getEastMoneyIntraday(normalized)
+            if (points.isNotEmpty()) return points
+        } catch (e: Exception) {
+            eastMoneyError = e
+        }
+
+        val fallback = getTencentIntraday(normalized)
+        if (fallback.isNotEmpty()) return fallback
+
+        if (eastMoneyError != null) throw RuntimeException("分时无数据: $normalized", eastMoneyError)
+        return emptyList()
+    }
+
+    private suspend fun getEastMoneyIntraday(symbol: String): List<IntradayPoint> {
         val secid = toSecid(symbol)
         val url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get" +
                 "?secid=$secid&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13" +
                 "&fields2=f51,f52,f53,f54,f55,f56,f57,f58" +
                 "&ut=fa5fd1943c7b386f172d6893dbfba10b"
-        val body = client.get(url).bodyAsText()
-        val root = json.parseToJsonElement(body).jsonObject
+        val body = getBody(listOf(url), symbol)
+        val root = parseJsonObject(body)
         val trends = root["data"]?.jsonObject?.get("trends")?.jsonArray ?: return emptyList()
 
-        return trends.map { elem ->
+        return trends.mapNotNull { elem ->
             val parts = elem.jsonPrimitive.content.split(",")
+            if (parts.size < 5) return@mapNotNull null
             // time,price,change,changePercent,volume,amount,avgPrice
             val timeFull = parts[0]
             val timeShort = if (timeFull.length >= 16) timeFull.substring(11, 16) else timeFull
@@ -166,7 +255,73 @@ class HttpStockDataProvider : StockDataProvider {
         }
     }
 
+    private suspend fun getTencentIntraday(symbol: String): List<IntradayPoint> {
+        val marketSymbol = toTencentSymbol(symbol) ?: return emptyList()
+        val url = "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=$marketSymbol"
+        val body = getBody(listOf(url), symbol)
+        val root = parseJsonObject(body)
+        val rows = root["data"]
+            ?.jsonObject
+            ?.get(marketSymbol)
+            ?.jsonObject
+            ?.get("data")
+            ?.jsonObject
+            ?.get("data")
+            ?.jsonArray
+            ?: return emptyList()
+
+        return rows.mapNotNull { elem ->
+            val parts = elem.jsonPrimitive.content.split(" ")
+            if (parts.size < 3) return@mapNotNull null
+            IntradayPoint(
+                time = formatTencentMinute(parts[0]),
+                price = parts[1].toDoubleOrNull() ?: return@mapNotNull null,
+                volume = parts[2].toDoubleOrNull()?.toLong() ?: 0L
+            )
+        }
+    }
+
+    private fun formatTencentMinute(raw: String): String {
+        return if (raw.length == 4) "${raw.substring(0, 2)}:${raw.substring(2, 4)}" else raw
+    }
+
     // ---- 辅助扩展 ----
+    private suspend fun getBody(urls: List<String>, symbol: String): String {
+        var lastError: Exception? = null
+        urls.forEach { url ->
+            try {
+                val request = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("User-Agent", "curl/8.7.1")
+                    .GET()
+                    .build()
+                val response = client.send(request, HttpResponse.BodyHandlers.ofString())
+                if (response.statusCode() !in 200..299) {
+                    lastError = RuntimeException("HTTP ${response.statusCode()}")
+                    return@forEach
+                }
+                val body = response.body()
+                if (body.isNotBlank()) return body
+                lastError = RuntimeException("empty response")
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw RuntimeException("接口无响应或响应不完整: $symbol", lastError)
+    }
+
+    private fun parseJsonObject(body: String): JsonObject {
+        val cleaned = body.trim().removePrefix("\uFEFF").trim()
+        val jsonText = if (cleaned.startsWith("{")) {
+            cleaned
+        } else {
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        }
+        return json.parseToJsonElement(jsonText).jsonObject
+    }
+
     private fun JsonObject.int(key: String): Int {
         val v = this[key]
         if (v == null || v is JsonNull) return 0
