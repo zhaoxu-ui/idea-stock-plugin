@@ -4,6 +4,10 @@ import kotlinx.coroutines.*
 
 class StockRefreshScheduler {
 
+    companion object {
+        const val TRADING_REFRESH_INTERVAL_SECONDS: Int = 1
+    }
+
     private var refreshJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var isRefreshing = false
@@ -19,7 +23,7 @@ class StockRefreshScheduler {
 
         refreshJob = scope.launch {
             while (isActive) {
-                if (!isRefreshing) {
+                if (TradingSession.isAutoRefreshTime() && !isRefreshing) {
                     isRefreshing = true
                     try {
                         onRefresh?.invoke()
@@ -28,7 +32,7 @@ class StockRefreshScheduler {
                         isRefreshing = false
                     }
                 }
-                delay(intervalSeconds * 1000L)
+                delay(TRADING_REFRESH_INTERVAL_SECONDS * 1000L)
             }
         }
     }

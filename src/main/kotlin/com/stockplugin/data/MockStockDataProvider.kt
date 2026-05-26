@@ -180,5 +180,48 @@ class MockStockDataProvider : StockDataProvider {
         }
     }
 
+    override suspend fun getTradeDetails(symbol: String, limit: Int): List<TradeDetail> {
+        val info = resolveStock(symbol)
+        val count = limit.coerceIn(1, 100)
+        val baseMinute = 14 * 60 + 60 - count
+
+        return (0 until count).map { i ->
+            val totalMinutes = baseMinute + i
+            val hour = totalMinutes / 60
+            val minute = totalMinutes % 60
+            val seed = (symbol + "trade" + i).hashCode().toLong()
+            val price = round2(info.previousClose * (1.0 + (seed % 201 - 100) / 10000.0))
+            val volume = 1L + abs(seed % 500)
+            TradeDetail(
+                time = String.format("%02d:%02d:%02d", hour, minute, (i * 3) % 60),
+                price = price,
+                volume = volume,
+                amount = round2(price * volume * 100),
+                side = when (i % 3) {
+                    0 -> "买盘"
+                    1 -> "卖盘"
+                    else -> "中性"
+                }
+            )
+        }
+    }
+
+    override suspend fun getAuctionDetails(symbol: String): List<TradeDetail> {
+        val info = resolveStock(symbol)
+        return (0 until 20).map { i ->
+            val minute = 15 + i / 4
+            val second = (i % 4) * 10
+            val price = round2(info.previousClose * (1.0 + (i - 10) / 10000.0))
+            val volume = 10L + i * 3L
+            TradeDetail(
+                time = String.format("09:%02d:%02d", minute, second),
+                price = price,
+                volume = volume,
+                amount = round2(price * volume * 100),
+                side = if (i % 2 == 0) "买盘" else "卖盘"
+            )
+        }
+    }
+
     private fun round2(v: Double): Double = (v * 100).roundToLong() / 100.0
 }

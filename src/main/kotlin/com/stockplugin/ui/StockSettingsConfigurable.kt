@@ -5,6 +5,7 @@ import com.intellij.openapi.options.Configurable
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
+import com.stockplugin.service.StockRefreshScheduler
 import com.stockplugin.service.StockSettingsListener
 import com.stockplugin.service.StockSettingsService
 import java.awt.*
@@ -60,7 +61,9 @@ class StockSettingsConfigurable : Configurable {
 
         addRow("默认市场:", marketCombo)
         addFullRow(autoRefreshCheck)
-        addRow("刷新间隔（秒，最小 1）:", refreshIntervalField)
+        addRow("交易时段自动刷新间隔（秒）:", refreshIntervalField)
+        refreshIntervalField.isEditable = false
+        refreshIntervalField.toolTipText = "自动刷新仅在工作日 09:14-11:30、13:00-15:10 生效，固定每秒刷新；其他时间请手动刷新。"
         addFullRow(redUpCheck)
         addFullRow(useMockCheck)
         addRow("数据源 URL:", baseUrlField)
@@ -75,7 +78,7 @@ class StockSettingsConfigurable : Configurable {
     override fun isModified(): Boolean {
         return marketCombo.selectedItem != settings.defaultMarket ||
                 autoRefreshCheck.isSelected != settings.autoRefresh ||
-                refreshIntervalField.text != settings.refreshIntervalSeconds.toString() ||
+                settings.refreshIntervalSeconds != StockRefreshScheduler.TRADING_REFRESH_INTERVAL_SECONDS ||
                 redUpCheck.isSelected != settings.redUpGreenDown ||
                 useMockCheck.isSelected != settings.useMockData ||
                 baseUrlField.text != settings.dataSourceBaseUrl ||
@@ -85,7 +88,7 @@ class StockSettingsConfigurable : Configurable {
     }
 
     override fun apply() {
-        val refreshInterval = (refreshIntervalField.text.toIntOrNull() ?: 1).coerceAtLeast(1)
+        val refreshInterval = StockRefreshScheduler.TRADING_REFRESH_INTERVAL_SECONDS
 
         settings.defaultMarket = marketCombo.selectedItem as? String ?: "A-SHARE"
         settings.autoRefresh = autoRefreshCheck.isSelected
@@ -107,7 +110,7 @@ class StockSettingsConfigurable : Configurable {
     override fun reset() {
         marketCombo.selectedItem = settings.defaultMarket
         autoRefreshCheck.isSelected = settings.autoRefresh
-        refreshIntervalField.text = settings.refreshIntervalSeconds.toString()
+        refreshIntervalField.text = StockRefreshScheduler.TRADING_REFRESH_INTERVAL_SECONDS.toString()
         redUpCheck.isSelected = settings.redUpGreenDown
         useMockCheck.isSelected = settings.useMockData
         baseUrlField.text = settings.dataSourceBaseUrl

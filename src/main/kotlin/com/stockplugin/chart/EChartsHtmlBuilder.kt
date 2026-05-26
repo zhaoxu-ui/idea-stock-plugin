@@ -13,10 +13,18 @@ object EChartsHtmlBuilder {
         klineDay: List<KLinePoint>,
         klineWeek: List<KLinePoint>,
         klineMonth: List<KLinePoint>,
+        auctionDetails: List<TradeDetail>,
+        tradeDetails: List<TradeDetail>,
         redUpGreenDown: Boolean
     ): String {
         val upColor = if (redUpGreenDown) "#ef5350" else "#26a69a"
         val downColor = if (redUpGreenDown) "#26a69a" else "#ef5350"
+        val macdDay = MacdCalculator.calculate(klineDay)
+        val macdWeek = MacdCalculator.calculate(klineWeek)
+        val macdMonth = MacdCalculator.calculate(klineMonth)
+        val intradayMacd = MacdCalculator.calculateIntraday(intraday)
+        val signalReport = TechnicalSignalAnalyzer.analyze(klineDay)
+        val intradaySignalReport = IntradaySignalAnalyzer.analyze(intraday, tradeDetails)
 
         return """
 <!DOCTYPE html>
@@ -30,6 +38,23 @@ object EChartsHtmlBuilder {
   .tab.active { color: #fff; border-bottom-color: #4a9eff; }
   .chart-container { width: 100%; height: calc(100% - 36px); }
   #chart { width: 100%; height: 100%; }
+  #tablePanel { display: none; height: 100%; overflow: auto; padding: 8px; box-sizing: border-box; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid #444; text-align: right; }
+  th:first-child, td:first-child, th:last-child, td:last-child { text-align: left; }
+  th { color: #ddd; background: #343638; position: sticky; top: 0; }
+  .buy { color: $upColor; }
+  .sell { color: $downColor; }
+  .neutral { color: #aaa; }
+  .empty { height: 100%; display: flex; align-items: center; justify-content: center; color: #888; }
+  .signal-panel { padding: 14px; }
+  .signal-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+  .signal-label { font-size: 24px; font-weight: 700; }
+  .signal-score { color: #aaa; font-size: 13px; }
+  .signal-note { color: #888; font-size: 12px; margin-bottom: 12px; }
+  .signal-section { margin-bottom: 18px; }
+  .signal-section-title { color: #ddd; font-size: 14px; margin-bottom: 8px; }
+  .signal-reason { padding: 8px 10px; margin-bottom: 7px; background: #333638; border-left: 3px solid #4a9eff; }
   #error { display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #ef5350; font-size: 14px; }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js" onerror="document.getElementById('error').style.display='block'; document.getElementById('chart').style.display='none';"></script>
@@ -40,8 +65,11 @@ object EChartsHtmlBuilder {
   <div class="tab" onclick="switchTab(this, 'day')">日K</div>
   <div class="tab" onclick="switchTab(this, 'week')">周K</div>
   <div class="tab" onclick="switchTab(this, 'month')">月K</div>
+  <div class="tab" onclick="switchTab(this, 'signals')">技术信号</div>
+  <div class="tab" onclick="switchTab(this, 'auction')">集合竞价</div>
+  <div class="tab" onclick="switchTab(this, 'trades')">成交明细</div>
 </div>
-<div class="chart-container"><div id="chart"></div><div id="error">图表库加载失败，请检查网络连接</div></div>
+<div class="chart-container"><div id="chart"></div><div id="tablePanel"></div><div id="error">图表库加载失败，请检查网络连接</div></div>
 <script>
   if (typeof echarts === 'undefined') { document.getElementById('error').style.display = 'block'; document.getElementById('chart').style.display = 'none'; }
   var chart = echarts ? echarts.init(document.getElementById('chart'), 'dark') : null;
@@ -52,58 +80,165 @@ object EChartsHtmlBuilder {
   var klineDay = ${formatJsArray(klineDay.map { """{"time":"${it.time}","open":${it.open},"close":${it.close},"low":${it.low},"high":${it.high},"volume":${it.volume}}""" })};
   var klineWeek = ${formatJsArray(klineWeek.map { """{"time":"${it.time}","open":${it.open},"close":${it.close},"low":${it.low},"high":${it.high},"volume":${it.volume}}""" })};
   var klineMonth = ${formatJsArray(klineMonth.map { """{"time":"${it.time}","open":${it.open},"close":${it.close},"low":${it.low},"high":${it.high},"volume":${it.volume}}""" })};
+  var intradayMacd = ${formatJsArray(intradayMacd.map { """{"time":"${it.time}","dif":${it.dif},"dea":${it.dea},"macd":${it.macd}}""" })};
+  var macdDay = ${formatJsArray(macdDay.map { """{"time":"${it.time}","dif":${it.dif},"dea":${it.dea},"macd":${it.macd}}""" })};
+  var macdWeek = ${formatJsArray(macdWeek.map { """{"time":"${it.time}","dif":${it.dif},"dea":${it.dea},"macd":${it.macd}}""" })};
+  var macdMonth = ${formatJsArray(macdMonth.map { """{"time":"${it.time}","dif":${it.dif},"dea":${it.dea},"macd":${it.macd}}""" })};
+  var auctionDetails = ${formatJsArray(auctionDetails.map { """{"time":"${it.time}","price":${it.price},"volume":${it.volume},"amount":${it.amount},"side":"${it.side}"}""" })};
+  var tradeDetails = ${formatJsArray(tradeDetails.map { """{"time":"${it.time}","price":${it.price},"volume":${it.volume},"amount":${it.amount},"side":"${it.side}"}""" })};
+  var signalReport = {"label":"${signalReport.label}","score":${signalReport.score},"maxScore":${signalReport.maxScore},"reasons":${formatJsArray(signalReport.reasons.map { "\"$it\"" })}};
+  var intradaySignalReport = {"label":"${intradaySignalReport.label}","confidence":"${intradaySignalReport.confidence}","reasons":${formatJsArray(intradaySignalReport.reasons.map { "\"$it\"" })},"markers":${formatJsArray(intradaySignalReport.markers.map { """{"time":"${it.time}","price":${it.price},"label":"${it.label}","type":"${it.type}"}""" })}};
 
   function switchTab(el, type) {
     document.querySelectorAll('.tab').forEach(function(t) { t.classList.remove('active'); });
     el.classList.add('active');
+    if (type === 'signals') { renderSignals(); return; }
+    if (type === 'auction') { renderDetailsTable(auctionDetails, '集合竞价'); return; }
+    if (type === 'trades') { renderDetailsTable(tradeDetails, '成交明细'); return; }
+    showChart();
     if (!chart) return;
     if (type === 'intraday') renderIntraday();
-    else if (type === 'day') renderKLine(klineDay);
-    else if (type === 'week') renderKLine(klineWeek);
-    else if (type === 'month') renderKLine(klineMonth);
+    else if (type === 'day') renderKLine(klineDay, macdDay);
+    else if (type === 'week') renderKLine(klineWeek, macdWeek);
+    else if (type === 'month') renderKLine(klineMonth, macdMonth);
+  }
+
+  function showChart() {
+    document.getElementById('tablePanel').style.display = 'none';
+    document.getElementById('chart').style.display = 'block';
+    if (chart) chart.resize();
   }
 
   function renderIntraday() {
+    showChart();
     var times = intradayData.map(function(d) { return d.time; });
     var prices = intradayData.map(function(d) { return d.price; });
     var volumes = intradayData.map(function(d) { return d.volume; });
+    var macdBars = intradayMacd.map(function(d) {
+      return { value: d.macd, itemStyle: { color: d.macd >= 0 ? upColor : downColor } };
+    });
+    var signalMarkers = intradaySignalReport.markers.map(function(m) {
+      var color = m.type === 'low' ? upColor : (m.type === 'high' ? downColor : '#ffca28');
+      return {
+        name: m.label,
+        coord: [m.time, m.price],
+        value: m.label,
+        itemStyle: { color: color },
+        label: { color: '#fff', formatter: m.label }
+      };
+    });
     chart.setOption({
       tooltip: { trigger: 'axis' },
-      grid: [{ left: 60, right: 20, top: 30, height: '55%' }, { left: 60, right: 20, top: '72%', height: '18%' }],
+      legend: { data: ['价格', '成交量', 'DIF', 'DEA', 'MACD'], top: 0 },
+      grid: [
+        { left: 60, right: 20, top: 32, height: '43%' },
+        { left: 60, right: 20, top: '60%', height: '13%' },
+        { left: 60, right: 20, top: '80%', height: '15%' }
+      ],
       xAxis: [{ type: 'category', data: times, gridIndex: 0, axisLabel: { fontSize: 10 } },
-              { type: 'category', data: times, gridIndex: 1, axisLabel: { show: false } }],
+              { type: 'category', data: times, gridIndex: 1, axisLabel: { show: false } },
+              { type: 'category', data: times, gridIndex: 2, axisLabel: { show: false } }],
       yAxis: [{ scale: true, gridIndex: 0, splitLine: { lineStyle: { color: '#444' } } },
-              { scale: true, gridIndex: 1, splitNumber: 2 }],
+              { scale: true, gridIndex: 1, splitNumber: 2 },
+              { scale: true, gridIndex: 2, splitNumber: 2 }],
+      dataZoom: [{ type: 'inside', xAxisIndex: [0, 1, 2], start: 0, end: 100 }],
       series: [
         { name: '价格', type: 'line', data: prices, smooth: true, lineStyle: { width: 1.5, color: '#4a9eff' },
           itemStyle: { color: '#4a9eff' }, areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
-            colorStops: [{ offset: 0, color: 'rgba(74,158,255,0.3)' }, { offset: 1, color: 'rgba(74,158,255,0.02)' }] } } },
-        { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1, itemStyle: { color: '#555' } }
+            colorStops: [{ offset: 0, color: 'rgba(74,158,255,0.3)' }, { offset: 1, color: 'rgba(74,158,255,0.02)' }] } },
+          markPoint: { symbolSize: 46, data: signalMarkers } },
+        { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1, itemStyle: { color: '#555' } },
+        { name: 'MACD', type: 'bar', data: macdBars, xAxisIndex: 2, yAxisIndex: 2 },
+        { name: 'DIF', type: 'line', data: intradayMacd.map(function(d) { return d.dif; }), xAxisIndex: 2, yAxisIndex: 2, symbol: 'none', lineStyle: { width: 1, color: '#ffca28' } },
+        { name: 'DEA', type: 'line', data: intradayMacd.map(function(d) { return d.dea; }), xAxisIndex: 2, yAxisIndex: 2, symbol: 'none', lineStyle: { width: 1, color: '#42a5f5' } }
       ]
     }, true);
   }
 
-  function renderKLine(data) {
+  function renderKLine(data, macdData) {
+    showChart();
     var times = data.map(function(d) { return d.time; });
     var ohlc = data.map(function(d) { return [d.open, d.close, d.low, d.high]; });
     var volumes = data.map(function(d, i) {
       return { value: d.volume, itemStyle: { color: d.close >= d.open ? upColor : downColor } };
     });
+    var macdBars = macdData.map(function(d) {
+      return { value: d.macd, itemStyle: { color: d.macd >= 0 ? upColor : downColor } };
+    });
     chart.setOption({
       tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-      legend: { data: ['K线', '成交量'], top: 0 },
-      grid: [{ left: 60, right: 20, top: 30, height: '55%' }, { left: 60, right: 20, top: '72%', height: '18%' }],
+      legend: { data: ['K线', '成交量', 'DIF', 'DEA', 'MACD'], top: 0 },
+      grid: [
+        { left: 60, right: 20, top: 32, height: '43%' },
+        { left: 60, right: 20, top: '60%', height: '13%' },
+        { left: 60, right: 20, top: '79%', height: '16%' }
+      ],
       xAxis: [{ type: 'category', data: times, gridIndex: 0, axisLabel: { fontSize: 10 } },
-              { type: 'category', data: times, gridIndex: 1, axisLabel: { show: false } }],
+              { type: 'category', data: times, gridIndex: 1, axisLabel: { show: false } },
+              { type: 'category', data: times, gridIndex: 2, axisLabel: { show: false } }],
       yAxis: [{ scale: true, gridIndex: 0, splitLine: { lineStyle: { color: '#444' } } },
-              { scale: true, gridIndex: 1, splitNumber: 2 }],
-      dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], start: 60, end: 100 }],
+              { scale: true, gridIndex: 1, splitNumber: 2 },
+              { scale: true, gridIndex: 2, splitNumber: 2 }],
+      dataZoom: [{ type: 'inside', xAxisIndex: [0, 1, 2], start: 60, end: 100 }],
       series: [
         { name: 'K线', type: 'candlestick', data: ohlc, xAxisIndex: 0, yAxisIndex: 0,
           itemStyle: { color: upColor, color0: downColor, borderColor: upColor, borderColor0: downColor } },
-        { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1 }
+        { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1 },
+        { name: 'MACD', type: 'bar', data: macdBars, xAxisIndex: 2, yAxisIndex: 2 },
+        { name: 'DIF', type: 'line', data: macdData.map(function(d) { return d.dif; }), xAxisIndex: 2, yAxisIndex: 2, symbol: 'none', lineStyle: { width: 1, color: '#ffca28' } },
+        { name: 'DEA', type: 'line', data: macdData.map(function(d) { return d.dea; }), xAxisIndex: 2, yAxisIndex: 2, symbol: 'none', lineStyle: { width: 1, color: '#42a5f5' } }
       ]
     }, true);
+  }
+
+  function renderSignals() {
+    document.getElementById('chart').style.display = 'none';
+    var panel = document.getElementById('tablePanel');
+    panel.style.display = 'block';
+    var labelClass = signalReport.score > 0 ? 'buy' : (signalReport.score < 0 ? 'sell' : 'neutral');
+    var intradayClass = intradaySignalReport.label === '关注低吸' ? 'buy' : (intradaySignalReport.label === '观察止盈' || intradaySignalReport.label === '风险升高' ? 'sell' : 'neutral');
+    var html = '<div class="signal-panel">';
+    html += '<div class="signal-section">';
+    html += '<div class="signal-section-title">日K技术信号</div>';
+    html += '<div class="signal-head"><span class="signal-label ' + labelClass + '">' + signalReport.label + '</span><span class="signal-score">评分 ' + signalReport.score + ' / ' + signalReport.maxScore + '</span></div>';
+    html += '<div class="signal-note">仅基于技术指标的观察信号，不构成投资建议。</div>';
+    signalReport.reasons.forEach(function(reason) {
+      html += '<div class="signal-reason">' + reason + '</div>';
+    });
+    html += '</div>';
+    html += '<div class="signal-section">';
+    html += '<div class="signal-section-title">分时综合判断</div>';
+    html += '<div class="signal-head"><span class="signal-label ' + intradayClass + '">' + intradaySignalReport.label + '</span><span class="signal-score">置信度 ' + intradaySignalReport.confidence + '</span></div>';
+    html += '<div class="signal-note">综合当前成交、内外盘、分时成交量、价格位置与MACD动能。</div>';
+    intradaySignalReport.reasons.forEach(function(reason) {
+      html += '<div class="signal-reason">' + reason + '</div>';
+    });
+    html += '</div>';
+    html += '</div>';
+    panel.innerHTML = html;
+  }
+
+  function renderDetailsTable(rows, title) {
+    document.getElementById('chart').style.display = 'none';
+    var panel = document.getElementById('tablePanel');
+    panel.style.display = 'block';
+    if (!rows || rows.length === 0) {
+      panel.innerHTML = '<div class="empty">' + title + '暂无数据</div>';
+      return;
+    }
+    var html = '<table><thead><tr><th>时间</th><th>价格</th><th>手数</th><th>金额</th><th>方向</th></tr></thead><tbody>';
+    rows.slice().reverse().forEach(function(row) {
+      var cls = row.side === '买盘' ? 'buy' : (row.side === '卖盘' ? 'sell' : 'neutral');
+      html += '<tr><td>' + row.time + '</td><td>' + row.price.toFixed(2) + '</td><td>' + row.volume + '</td><td>' + formatAmount(row.amount) + '</td><td class="' + cls + '">' + row.side + '</td></tr>';
+    });
+    html += '</tbody></table>';
+    panel.innerHTML = html;
+  }
+
+  function formatAmount(value) {
+    if (value >= 100000000) return (value / 100000000).toFixed(2) + '亿';
+    if (value >= 10000) return (value / 10000).toFixed(2) + '万';
+    return value.toFixed(0);
   }
 
   if (chart) renderIntraday();

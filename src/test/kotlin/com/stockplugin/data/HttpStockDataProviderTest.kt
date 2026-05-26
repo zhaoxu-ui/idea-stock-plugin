@@ -36,4 +36,22 @@ class HttpStockDataProviderTest {
         assertTrue(points.first().time.contains(":"))
         assertTrue(points.last().price > 0.0)
     }
+
+    @Test
+    fun `gets latest trade details for Shanghai stock`() = runBlocking {
+        val details = provider.getTradeDetails("600004", 20)
+
+        assertTrue(details.isNotEmpty())
+        assertTrue(details.first().time.contains(":"))
+        assertTrue(details.first().price > 0.0)
+        assertTrue(details.first().volume > 0L)
+    }
+
+    @Test
+    fun `gets auction trade details for Shanghai stock`() = runBlocking {
+        val details = provider.getAuctionDetails("600004")
+
+        assertTrue(details.isNotEmpty())
+        assertTrue(details.all { it.time >= "09:15:00" && it.time < "09:25:00" })
+    }
 }

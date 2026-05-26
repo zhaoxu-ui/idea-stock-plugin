@@ -36,6 +36,47 @@ data class IntradayPoint(
 )
 
 @Serializable
+data class MacdPoint(
+    val time: String,
+    val dif: Double,
+    val dea: Double,
+    val macd: Double
+)
+
+@Serializable
+data class TradeDetail(
+    val time: String,
+    val price: Double,
+    val volume: Long,
+    val amount: Double,
+    val side: String
+)
+
+@Serializable
+data class TechnicalSignalReport(
+    val label: String,
+    val score: Int,
+    val maxScore: Int,
+    val reasons: List<String>
+)
+
+@Serializable
+data class IntradaySignalMarker(
+    val time: String,
+    val price: Double,
+    val label: String,
+    val type: String
+)
+
+@Serializable
+data class IntradaySignalReport(
+    val label: String,
+    val confidence: String,
+    val reasons: List<String>,
+    val markers: List<IntradaySignalMarker>
+)
+
+@Serializable
 data class StockSearchResult(
     val symbol: String,
     val name: String,

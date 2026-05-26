@@ -285,6 +285,65 @@ class HttpStockDataProvider : StockDataProvider {
         return if (raw.length == 4) "${raw.substring(0, 2)}:${raw.substring(2, 4)}" else raw
     }
 
+    override suspend fun getTradeDetails(symbol: String, limit: Int): List<TradeDetail> {
+        val normalized = symbol.trim().uppercase()
+        val count = limit.coerceIn(1, 200)
+        return getEastMoneyTradeDetails(normalized, position = "-$count", limit = count, takeLatest = true)
+    }
+
+    override suspend fun getAuctionDetails(symbol: String): List<TradeDetail> {
+        val normalized = symbol.trim().uppercase()
+        return getEastMoneyTradeDetails(normalized, position = "0", limit = 240, takeLatest = false).filter {
+            it.time >= "09:15:00" && it.time < "09:25:00"
+        }
+    }
+
+    private suspend fun getEastMoneyTradeDetails(
+        symbol: String,
+        position: String,
+        limit: Int,
+        takeLatest: Boolean
+    ): List<TradeDetail> {
+        val secid = toSecid(symbol)
+        val query = "?secid=$secid" +
+                "&fields1=f1,f2,f3,f4,f5" +
+                "&fields2=f51,f52,f53,f54,f55" +
+                "&pos=$position&num=$limit" +
+                "&ut=fa5fd1943c7b386f172d6893dbfba10b"
+        val body = getBody(
+            listOf(
+                "https://push2delay.eastmoney.com/api/qt/stock/details/get$query",
+                "https://push2.eastmoney.com/api/qt/stock/details/get$query"
+            ),
+            symbol
+        )
+        val root = parseJsonObject(body)
+        val details = root["data"]
+            ?.jsonObject
+            ?.get("details")
+            ?.jsonArray
+            ?: return emptyList()
+
+        val selectedDetails = if (takeLatest) details.takeLast(limit) else details.take(limit)
+        return selectedDetails.mapNotNull { elem ->
+            val parts = elem.jsonPrimitive.content.split(",")
+            if (parts.size < 5) return@mapNotNull null
+            val price = parts[1].toDoubleOrNull() ?: return@mapNotNull null
+            val volume = parts[2].toLongOrNull() ?: return@mapNotNull null
+            TradeDetail(
+                time = parts[0],
+                price = price,
+                volume = volume,
+                amount = price * volume * 100,
+                side = when (parts[4]) {
+                    "1" -> "卖盘"
+                    "2" -> "买盘"
+                    else -> "中性"
+                }
+            )
+        }
+    }
+
     // ---- 辅助扩展 ----
     private suspend fun getBody(urls: List<String>, symbol: String): String {
         var lastError: Exception? = null

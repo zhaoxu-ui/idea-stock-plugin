@@ -11,6 +11,7 @@ import com.stockplugin.service.StockQuoteService
 import com.stockplugin.service.StockRefreshScheduler
 import com.stockplugin.service.StockSettingsListener
 import com.stockplugin.service.StockSettingsService
+import com.stockplugin.service.TradingSession
 import com.stockplugin.service.WatchlistService
 import kotlinx.coroutines.*
 import java.awt.BorderLayout
@@ -122,7 +123,11 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
             override fun settingsChanged() {
                 if (disposed) return
                 scheduler.restart()
-                refreshAll()
+                if (TradingSession.isAutoRefreshTime()) {
+                    refreshAll()
+                } else {
+                    refreshTable()
+                }
             }
         })
     }
@@ -166,7 +171,10 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
     private fun loadInitialData() {
         val symbols = watchlistService.watchlist
         if (symbols.isEmpty()) return
-        refreshAll()
+        refreshTable()
+        if (TradingSession.isAutoRefreshTime()) {
+            refreshAll()
+        }
     }
 
     private fun addStock() {

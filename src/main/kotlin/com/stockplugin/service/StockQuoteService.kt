@@ -35,6 +35,16 @@ class StockQuoteService {
         catch (e: Exception) { Result.failure(e) }
     }
 
+    suspend fun getTradeDetails(symbol: String, limit: Int = 20): Result<List<TradeDetail>> {
+        return try { Result.success(provider().getTradeDetails(symbol, limit)) }
+        catch (e: Exception) { Result.failure(e) }
+    }
+
+    suspend fun getAuctionDetails(symbol: String): Result<List<TradeDetail>> {
+        return try { Result.success(provider().getAuctionDetails(symbol)) }
+        catch (e: Exception) { Result.failure(e) }
+    }
+
     suspend fun refreshAllQuotes(symbols: List<String>): Map<String, Result<StockQuote>> {
         return coroutineScope {
             val semaphore = Semaphore(8)

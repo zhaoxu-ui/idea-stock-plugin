@@ -59,10 +59,12 @@ class StockChartPanel : JPanel(BorderLayout()) {
                 val dayK = service.getKLine(symbol, KLinePeriod.DAY).getOrDefault(emptyList())
                 val weekK = service.getKLine(symbol, KLinePeriod.WEEK).getOrDefault(emptyList())
                 val monthK = service.getKLine(symbol, KLinePeriod.MONTH).getOrDefault(emptyList())
+                val auctionDetails = service.getAuctionDetails(symbol).getOrDefault(emptyList())
+                val tradeDetails = service.getTradeDetails(symbol, 60).getOrDefault(emptyList())
 
                 val settings = StockSettingsService.getInstance()
                 val html = EChartsHtmlBuilder.buildChartHtml(
-                    symbol, name, intraday, dayK, weekK, monthK, settings.redUpGreenDown
+                    symbol, name, intraday, dayK, weekK, monthK, auctionDetails, tradeDetails, settings.redUpGreenDown
                 )
 
                 ApplicationManager.getApplication().invokeLater {
