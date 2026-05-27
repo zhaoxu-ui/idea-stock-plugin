@@ -281,9 +281,15 @@ class HttpStockDataProvider : StockDataProvider {
 
     override suspend fun getAuctionDetails(symbol: String): List<TradeDetail> {
         val normalized = symbol.trim().uppercase()
-        return getEastMoneyTradeDetails(normalized, position = "0", limit = 240, takeLatest = false).filter {
-            it.time >= "09:15:00" && it.time < "09:25:00"
+        val opening = getEastMoneyTradeDetails(normalized, position = "0", limit = 240, takeLatest = false)
+        val closing = try {
+            getEastMoneyTradeDetails(normalized, position = "-1000", limit = 1000, takeLatest = false)
+        } catch (_: Exception) {
+            emptyList()
         }
+        return (opening + closing)
+            .distinctBy { "${it.time}-${it.price}-${it.volume}-${it.side}" }
+            .sortedBy { it.time }
     }
 
     private suspend fun getEastMoneyTradeDetails(
@@ -416,8 +422,13 @@ internal object EastMoneyTradeDetailParser {
     fun parseAuction(rows: List<String>, limit: Int): List<TradeDetail> {
         return rows
             .mapNotNull(::parseRow)
-            .filter { it.time >= "09:15:00" && it.time < "09:25:00" }
+            .filter { isAuctionTime(it.time) }
             .take(limit)
+    }
+
+    fun isAuctionTime(time: String): Boolean {
+        return (time >= "09:15:00" && time < "09:25:00") ||
+                (time >= "14:57:00" && time <= "15:00:59")
     }
 
     private fun parseRow(row: String): TradeDetail? {

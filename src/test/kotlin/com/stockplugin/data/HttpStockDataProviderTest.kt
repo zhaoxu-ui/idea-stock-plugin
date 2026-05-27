@@ -81,6 +81,22 @@ class HttpStockDataProviderTest {
         val details = provider.getAuctionDetails("600004")
 
         assertTrue(details.isNotEmpty())
-        assertTrue(details.all { it.time >= "09:15:00" && it.time < "09:25:00" })
+        assertTrue(details.all { EastMoneyTradeDetailParser.isAuctionTime(it.time) })
+    }
+
+    @Test
+    fun `parses opening and closing auction trade details`() {
+        val details = EastMoneyTradeDetailParser.parseAuction(
+            rows = listOf(
+                "09:15:04,8.31,1,0,4",
+                "09:25:01,8.31,163,32,2",
+                "09:30:01,8.30,1,1,1",
+                "14:56:58,8.24,2,2,2",
+                "15:00:00,8.24,507,48,1"
+            ),
+            limit = 10
+        )
+
+        assertEquals(listOf("09:15:04", "15:00:00"), details.map { it.time })
     }
 }
