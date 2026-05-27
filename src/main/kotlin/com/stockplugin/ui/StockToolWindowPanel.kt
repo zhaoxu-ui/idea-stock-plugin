@@ -48,7 +48,9 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
     private var disposed = false
 
     // 搜索弹出框
-    private val popupMenu = JPopupMenu()
+    private val popupMenu = JPopupMenu().apply {
+        isFocusable = false
+    }
     private var searchJob: Job? = null
 
     init {
@@ -147,6 +149,7 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
 
             ApplicationManager.getApplication().invokeLater {
                 if (disposed) return@invokeLater
+                if (searchField.text.trim() != keyword) return@invokeLater
                 showSearchResults(results)
             }
         }
@@ -166,6 +169,7 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
         }
         popupMenu.pack()
         popupMenu.show(searchField, 0, searchField.height)
+        searchField.requestFocusInWindow()
     }
 
     private fun loadInitialData() {
@@ -232,6 +236,10 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
             if (disposed) { refreshing.set(false); return@launch }
             ApplicationManager.getApplication().invokeLater {
                 if (!disposed) {
+                    val searchActive = StockSearchFocusPolicy.isSearchActive(
+                        searchHasFocus = searchField.isFocusOwner,
+                        searchPopupVisible = popupMenu.isVisible
+                    )
                     results.forEach { (symbol, result) ->
                         result.onSuccess { quotes[symbol] = it }
                             .onFailure { println("[StockPlugin] refresh $symbol failed: ${it.message}") }
@@ -240,6 +248,14 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
                     val selected = watchlistTable.getSelectedSymbol()
                     if (selected != null) {
                         detailPanel.updateQuote(quotes[selected])
+                        if (StockSearchFocusPolicy.shouldRefreshChartRealtime(searchActive)) {
+                            chartPanel.refreshRealtime(selected, quotes[selected]?.name ?: selected)
+                        }
+                    }
+                    if (searchActive) {
+                        SwingUtilities.invokeLater {
+                            if (!disposed) searchField.requestFocusInWindow()
+                        }
                     }
                 }
                 refreshing.set(false)
@@ -283,5 +299,15 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
         scheduler.destroy()
         scope.cancel()
         chartPanel.dispose()
+    }
+}
+
+internal object StockSearchFocusPolicy {
+    fun isSearchActive(searchHasFocus: Boolean, searchPopupVisible: Boolean): Boolean {
+        return searchHasFocus || searchPopupVisible
+    }
+
+    fun shouldRefreshChartRealtime(searchActive: Boolean): Boolean {
+        return !searchActive
     }
 }

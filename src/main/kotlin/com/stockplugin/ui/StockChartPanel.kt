@@ -29,6 +29,8 @@ class StockChartPanel : JPanel(BorderLayout()) {
 
     private var currentSymbol: String? = null
     private var hadError = false
+    private var loadJob: Job? = null
+    private var realtimeJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
@@ -46,13 +48,14 @@ class StockChartPanel : JPanel(BorderLayout()) {
         }
     }
 
-    fun loadCharts(symbol: String, name: String) {
-        if (symbol == currentSymbol && !hadError) return
+    fun loadCharts(symbol: String, name: String, forceRefresh: Boolean = false) {
+        if (!StockChartPanelLoadPolicy.shouldLoad(currentSymbol, symbol, hadError, forceRefresh)) return
+        if (loadJob?.isActive == true) return
         currentSymbol = symbol
         hadError = false
         cardLayout.show(container, "loading")
 
-        scope.launch {
+        loadJob = scope.launch {
             try {
                 val service = StockQuoteService.getInstance()
                 val intraday = service.getIntraday(symbol).getOrDefault(emptyList())
@@ -88,14 +91,54 @@ class StockChartPanel : JPanel(BorderLayout()) {
         }
     }
 
+    fun refreshRealtime(symbol: String, name: String) {
+        if (browser == null || currentSymbol != symbol || hadError) {
+            loadCharts(symbol, name)
+            return
+        }
+        if (loadJob?.isActive == true || realtimeJob?.isActive == true) return
+
+        realtimeJob = scope.launch {
+            try {
+                val service = StockQuoteService.getInstance()
+                val intraday = service.getIntraday(symbol).getOrDefault(emptyList())
+                val tradeDetails = service.getTradeDetails(symbol, 60).getOrDefault(emptyList())
+                val script = EChartsHtmlBuilder.buildRealtimeUpdateScript(intraday, tradeDetails)
+
+                ApplicationManager.getApplication().invokeLater {
+                    try {
+                        browser?.cefBrowser?.executeJavaScript(script, "about:blank", 0)
+                    } catch (e: Exception) {
+                        println("[StockPlugin] realtime chart update failed: ${e.message}")
+                    }
+                }
+            } catch (e: Exception) {
+                println("[StockPlugin] realtime chart data failed: ${e.message}")
+            }
+        }
+    }
+
     fun clearChart() {
         currentSymbol = null
         hadError = false
+        loadJob?.cancel()
+        realtimeJob?.cancel()
         browser?.loadHTML("<html><body style='background:#2b2b2b;color:#bbb;display:flex;align-items:center;justify-content:center;height:100%'><div>选择一只股票查看图表</div></body></html>")
     }
 
     fun dispose() {
         scope.cancel()
         browser?.dispose()
+    }
+}
+
+internal object StockChartPanelLoadPolicy {
+    fun shouldLoad(
+        currentSymbol: String?,
+        nextSymbol: String,
+        hadError: Boolean,
+        forceRefresh: Boolean
+    ): Boolean {
+        return forceRefresh || hadError || currentSymbol != nextSymbol
     }
 }

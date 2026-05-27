@@ -38,6 +38,19 @@ class HttpStockDataProviderTest {
     }
 
     @Test
+    fun `parses Tencent intraday cumulative volume as minute volume`() {
+        val points = TencentIntradayParser.parseRows(
+            listOf(
+                "0930 8.31 163 135453.00",
+                "0931 8.29 679 563419.00",
+                "0932 8.29 1929 1598435.59"
+            )
+        )
+
+        assertEquals(listOf(163L, 516L, 1250L), points.map { it.volume })
+    }
+
+    @Test
     fun `gets latest trade details for Shanghai stock`() = runBlocking {
         val details = provider.getTradeDetails("600004", 20)
 
@@ -45,6 +58,22 @@ class HttpStockDataProviderTest {
         assertTrue(details.first().time.contains(":"))
         assertTrue(details.first().price > 0.0)
         assertTrue(details.first().volume > 0L)
+    }
+
+    @Test
+    fun `parses latest trade details from continuous trading rows only`() {
+        val details = EastMoneyTradeDetailParser.parseLatest(
+            rows = listOf(
+                "09:15:04,8.31,1,0,4",
+                "09:25:01,8.31,163,32,2",
+                "09:30:01,8.30,1,1,1",
+                "13:10:34,8.20,8,1,1",
+                "13:11:04,8.21,4,2,2"
+            ),
+            limit = 2
+        )
+
+        assertEquals(listOf("13:10:34", "13:11:04"), details.map { it.time })
     }
 
     @Test

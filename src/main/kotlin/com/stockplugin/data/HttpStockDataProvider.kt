@@ -270,19 +270,7 @@ class HttpStockDataProvider : StockDataProvider {
             ?.jsonArray
             ?: return emptyList()
 
-        return rows.mapNotNull { elem ->
-            val parts = elem.jsonPrimitive.content.split(" ")
-            if (parts.size < 3) return@mapNotNull null
-            IntradayPoint(
-                time = formatTencentMinute(parts[0]),
-                price = parts[1].toDoubleOrNull() ?: return@mapNotNull null,
-                volume = parts[2].toDoubleOrNull()?.toLong() ?: 0L
-            )
-        }
-    }
-
-    private fun formatTencentMinute(raw: String): String {
-        return if (raw.length == 4) "${raw.substring(0, 2)}:${raw.substring(2, 4)}" else raw
+        return TencentIntradayParser.parseRows(rows.map { it.jsonPrimitive.content })
     }
 
     override suspend fun getTradeDetails(symbol: String, limit: Int): List<TradeDetail> {
@@ -324,23 +312,11 @@ class HttpStockDataProvider : StockDataProvider {
             ?.jsonArray
             ?: return emptyList()
 
-        val selectedDetails = if (takeLatest) details.takeLast(limit) else details.take(limit)
-        return selectedDetails.mapNotNull { elem ->
-            val parts = elem.jsonPrimitive.content.split(",")
-            if (parts.size < 5) return@mapNotNull null
-            val price = parts[1].toDoubleOrNull() ?: return@mapNotNull null
-            val volume = parts[2].toLongOrNull() ?: return@mapNotNull null
-            TradeDetail(
-                time = parts[0],
-                price = price,
-                volume = volume,
-                amount = price * volume * 100,
-                side = when (parts[4]) {
-                    "1" -> "卖盘"
-                    "2" -> "买盘"
-                    else -> "中性"
-                }
-            )
+        val rows = details.map { it.jsonPrimitive.content }
+        return if (takeLatest) {
+            EastMoneyTradeDetailParser.parseLatest(rows, limit)
+        } else {
+            EastMoneyTradeDetailParser.parseAuction(rows, limit)
         }
     }
 
@@ -403,5 +379,62 @@ class HttpStockDataProvider : StockDataProvider {
         val v = this[key]
         if (v == null || v is JsonNull) return null
         return v.jsonPrimitive.contentOrNull
+    }
+}
+
+internal object TencentIntradayParser {
+    fun parseRows(rows: List<String>): List<IntradayPoint> {
+        var previousCumulativeVolume = 0L
+        return rows.mapNotNull { row ->
+            val parts = row.trim().split(Regex("\\s+"))
+            if (parts.size < 3) return@mapNotNull null
+            val cumulativeVolume = parts[2].toDoubleOrNull()?.toLong() ?: 0L
+            val minuteVolume = (cumulativeVolume - previousCumulativeVolume).coerceAtLeast(0L)
+            previousCumulativeVolume = cumulativeVolume
+            IntradayPoint(
+                time = formatMinute(parts[0]),
+                price = parts[1].toDoubleOrNull() ?: return@mapNotNull null,
+                volume = minuteVolume
+            )
+        }
+    }
+
+    private fun formatMinute(raw: String): String {
+        return if (raw.length == 4) "${raw.substring(0, 2)}:${raw.substring(2, 4)}" else raw
+    }
+}
+
+internal object EastMoneyTradeDetailParser {
+    fun parseLatest(rows: List<String>, limit: Int): List<TradeDetail> {
+        return rows
+            .mapNotNull(::parseRow)
+            .filter { it.time >= "09:30:00" }
+            .sortedBy { it.time }
+            .takeLast(limit)
+    }
+
+    fun parseAuction(rows: List<String>, limit: Int): List<TradeDetail> {
+        return rows
+            .mapNotNull(::parseRow)
+            .filter { it.time >= "09:15:00" && it.time < "09:25:00" }
+            .take(limit)
+    }
+
+    private fun parseRow(row: String): TradeDetail? {
+        val parts = row.split(",")
+        if (parts.size < 5) return null
+        val price = parts[1].toDoubleOrNull() ?: return null
+        val volume = parts[2].toLongOrNull() ?: return null
+        return TradeDetail(
+            time = parts[0],
+            price = price,
+            volume = volume,
+            amount = price * volume * 100,
+            side = when (parts[4]) {
+                "1" -> "卖盘"
+                "2" -> "买盘"
+                else -> "中性"
+            }
+        )
     }
 }
