@@ -48,7 +48,7 @@ class StockChartPanel : JPanel(BorderLayout()) {
         }
     }
 
-    fun loadCharts(symbol: String, name: String, forceRefresh: Boolean = false) {
+    fun loadCharts(symbol: String, name: String, previousClose: Double = 0.0, forceRefresh: Boolean = false) {
         if (!StockChartPanelLoadPolicy.shouldLoad(currentSymbol, symbol, hadError, forceRefresh)) return
         if (loadJob?.isActive == true) return
         currentSymbol = symbol
@@ -64,10 +64,11 @@ class StockChartPanel : JPanel(BorderLayout()) {
                 val monthK = service.getKLine(symbol, KLinePeriod.MONTH).getOrDefault(emptyList())
                 val auctionDetails = service.getAuctionDetails(symbol).getOrDefault(emptyList())
                 val tradeDetails = service.getTradeDetails(symbol, 60).getOrDefault(emptyList())
+                val resolvedPreviousClose = resolvePreviousClose(symbol, previousClose)
 
                 val settings = StockSettingsService.getInstance()
                 val html = EChartsHtmlBuilder.buildChartHtml(
-                    symbol, name, intraday, dayK, weekK, monthK, auctionDetails, tradeDetails, settings.redUpGreenDown
+                    symbol, name, intraday, dayK, weekK, monthK, auctionDetails, tradeDetails, resolvedPreviousClose, settings.redUpGreenDown
                 )
 
                 ApplicationManager.getApplication().invokeLater {
@@ -91,9 +92,9 @@ class StockChartPanel : JPanel(BorderLayout()) {
         }
     }
 
-    fun refreshRealtime(symbol: String, name: String) {
+    fun refreshRealtime(symbol: String, name: String, previousClose: Double = 0.0) {
         if (browser == null || currentSymbol != symbol || hadError) {
-            loadCharts(symbol, name)
+            loadCharts(symbol, name, previousClose)
             return
         }
         if (loadJob?.isActive == true || realtimeJob?.isActive == true) return
@@ -103,7 +104,8 @@ class StockChartPanel : JPanel(BorderLayout()) {
                 val service = StockQuoteService.getInstance()
                 val intraday = service.getIntraday(symbol).getOrDefault(emptyList())
                 val tradeDetails = service.getTradeDetails(symbol, 60).getOrDefault(emptyList())
-                val script = EChartsHtmlBuilder.buildRealtimeUpdateScript(intraday, tradeDetails)
+                val resolvedPreviousClose = resolvePreviousClose(symbol, previousClose)
+                val script = EChartsHtmlBuilder.buildRealtimeUpdateScript(intraday, tradeDetails, resolvedPreviousClose)
 
                 ApplicationManager.getApplication().invokeLater {
                     try {
@@ -116,6 +118,11 @@ class StockChartPanel : JPanel(BorderLayout()) {
                 println("[StockPlugin] realtime chart data failed: ${e.message}")
             }
         }
+    }
+
+    private suspend fun resolvePreviousClose(symbol: String, previousClose: Double): Double {
+        if (previousClose > 0.0) return previousClose
+        return StockQuoteService.getInstance().getQuote(symbol).getOrNull()?.previousClose ?: 0.0
     }
 
     fun clearChart() {

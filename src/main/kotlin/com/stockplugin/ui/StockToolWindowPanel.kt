@@ -117,7 +117,7 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
         watchlistTable.onStockSelected = { symbol ->
             val quote = quotes[symbol]
             detailPanel.updateQuote(quote)
-            chartPanel.loadCharts(symbol, quote?.name ?: symbol)
+            chartPanel.loadCharts(symbol, quote?.name ?: symbol, quote?.previousClose ?: 0.0)
         }
 
         scheduler.setRefreshCallback { refreshAll() }
@@ -249,7 +249,11 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
                     if (selected != null) {
                         detailPanel.updateQuote(quotes[selected])
                         if (StockSearchFocusPolicy.shouldRefreshChartRealtime(searchActive)) {
-                            chartPanel.refreshRealtime(selected, quotes[selected]?.name ?: selected)
+                            chartPanel.refreshRealtime(
+                                selected,
+                                quotes[selected]?.name ?: selected,
+                                quotes[selected]?.previousClose ?: 0.0
+                            )
                         }
                     }
                     if (searchActive) {

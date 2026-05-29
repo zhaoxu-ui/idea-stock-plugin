@@ -14,19 +14,22 @@ object EChartsHtmlBuilder {
 
     fun buildRealtimeUpdateScript(
         intraday: List<IntradayPoint>,
-        tradeDetails: List<TradeDetail>
+        tradeDetails: List<TradeDetail>,
+        previousClose: Double = 0.0
     ): String {
-        return "window.updateRealtimeData && window.updateRealtimeData(${buildRealtimePayload(intraday, tradeDetails)});"
+        return "window.updateRealtimeData && window.updateRealtimeData(${buildRealtimePayload(intraday, tradeDetails, previousClose)});"
     }
 
     private fun buildRealtimePayload(
         intraday: List<IntradayPoint>,
-        tradeDetails: List<TradeDetail>
+        tradeDetails: List<TradeDetail>,
+        previousClose: Double
     ): String {
         val intradayMacd = MacdCalculator.calculateIntraday(intraday)
         val intradaySignalReport = IntradaySignalAnalyzer.analyze(intraday, tradeDetails)
         return """
 {
+  "previousClose": $previousClose,
   "intradayData": ${formatJsArray(intraday.map { """{"time":${jsString(it.time)},"price":${it.price},"volume":${it.volume}}""" })},
   "intradayMacd": ${formatJsArray(intradayMacd.map { """{"time":${jsString(it.time)},"dif":${it.dif},"dea":${it.dea},"macd":${it.macd}}""" })},
   "tradeDetails": ${formatJsArray(tradeDetails.map { """{"time":${jsString(it.time)},"price":${it.price},"volume":${it.volume},"amount":${it.amount},"side":${jsString(it.side)}}""" })},
@@ -44,6 +47,7 @@ object EChartsHtmlBuilder {
         klineMonth: List<KLinePoint>,
         auctionDetails: List<TradeDetail>,
         tradeDetails: List<TradeDetail>,
+        previousClose: Double = 0.0,
         redUpGreenDown: Boolean
     ): String {
         val upColor = if (redUpGreenDown) "#ef5350" else "#26a69a"
@@ -106,6 +110,7 @@ object EChartsHtmlBuilder {
   var downColor = '$downColor';
 
   var currentTab = 'intraday';
+  var previousClose = $previousClose;
   var intradayData = ${formatJsArray(intraday.map { """{"time":${jsString(it.time)},"price":${it.price},"volume":${it.volume}}""" })};
   var klineDay = ${formatJsArray(klineDay.map { """{"time":${jsString(it.time)},"open":${it.open},"close":${it.close},"low":${it.low},"high":${it.high},"volume":${it.volume}}""" })};
   var klineWeek = ${formatJsArray(klineWeek.map { """{"time":${jsString(it.time)},"open":${it.open},"close":${it.close},"low":${it.low},"high":${it.high},"volume":${it.volume}}""" })};
@@ -145,6 +150,11 @@ object EChartsHtmlBuilder {
     var times = intradayData.map(function(d) { return d.time; });
     var prices = intradayData.map(function(d) { return d.price; });
     var volumes = intradayData.map(function(d) { return d.volume; });
+    var priceMin = prices.length ? Math.min.apply(null, prices) : previousClose;
+    var priceMax = prices.length ? Math.max.apply(null, prices) : previousClose;
+    var priceRange = previousClose > 0 ? Math.max(Math.abs(priceMax - previousClose), Math.abs(priceMin - previousClose), previousClose * 0.002) : Math.max(priceMax - priceMin, 0.01);
+    var axisMin = previousClose > 0 ? previousClose - priceRange : priceMin - priceRange * 0.1;
+    var axisMax = previousClose > 0 ? previousClose + priceRange : priceMax + priceRange * 0.1;
     var macdBars = intradayMacd.map(function(d) {
       return { value: d.macd, itemStyle: { color: d.macd >= 0 ? upColor : downColor } };
     });
@@ -159,17 +169,19 @@ object EChartsHtmlBuilder {
       };
     });
     chart.setOption({
-      tooltip: { trigger: 'axis' },
+      animation: false,
+      tooltip: { trigger: 'axis', formatter: formatIntradayTooltip },
       legend: { data: ['价格', '成交量', 'DIF', 'DEA', 'MACD'], top: 0 },
       grid: [
-        { left: 60, right: 20, top: 32, height: '43%' },
+        { left: 60, right: 62, top: 32, height: '43%' },
         { left: 60, right: 20, top: '60%', height: '13%' },
         { left: 60, right: 20, top: '80%', height: '15%' }
       ],
       xAxis: [{ type: 'category', data: times, gridIndex: 0, axisLabel: { fontSize: 10 } },
               { type: 'category', data: times, gridIndex: 1, axisLabel: { show: false } },
               { type: 'category', data: times, gridIndex: 2, axisLabel: { show: false } }],
-      yAxis: [{ scale: true, gridIndex: 0, splitLine: { lineStyle: { color: '#444' } } },
+      yAxis: [{ scale: true, min: axisMin, max: axisMax, gridIndex: 0, splitLine: { lineStyle: { color: '#444' } } },
+              { scale: true, min: axisMin, max: axisMax, gridIndex: 0, position: 'right', axisLabel: { formatter: formatPercentByPrice }, splitLine: { show: false } },
               { scale: true, gridIndex: 1, splitNumber: 2 },
               { scale: true, gridIndex: 2, splitNumber: 2 }],
       dataZoom: [{ type: 'inside', xAxisIndex: [0, 1, 2], start: 0, end: 100 }],
@@ -177,13 +189,32 @@ object EChartsHtmlBuilder {
         { name: '价格', type: 'line', data: prices, smooth: true, lineStyle: { width: 1.5, color: '#4a9eff' },
           itemStyle: { color: '#4a9eff' }, areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
             colorStops: [{ offset: 0, color: 'rgba(74,158,255,0.3)' }, { offset: 1, color: 'rgba(74,158,255,0.02)' }] } },
+          markLine: previousClose > 0 ? { animation: false, symbol: 'none', silent: true, label: { formatter: '昨收', position: 'end' }, lineStyle: { color: '#777', type: 'dashed', width: 1 }, data: [{ yAxis: previousClose }] } : undefined,
           markPoint: { symbolSize: 46, data: signalMarkers } },
-        { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1, itemStyle: { color: '#555' } },
-        { name: 'MACD', type: 'bar', data: macdBars, xAxisIndex: 2, yAxisIndex: 2 },
-        { name: 'DIF', type: 'line', data: intradayMacd.map(function(d) { return d.dif; }), xAxisIndex: 2, yAxisIndex: 2, symbol: 'none', lineStyle: { width: 1, color: '#ffca28' } },
-        { name: 'DEA', type: 'line', data: intradayMacd.map(function(d) { return d.dea; }), xAxisIndex: 2, yAxisIndex: 2, symbol: 'none', lineStyle: { width: 1, color: '#42a5f5' } }
+        { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 2, itemStyle: { color: '#555' } },
+        { name: 'MACD', type: 'bar', data: macdBars, xAxisIndex: 2, yAxisIndex: 3 },
+        { name: 'DIF', type: 'line', data: intradayMacd.map(function(d) { return d.dif; }), xAxisIndex: 2, yAxisIndex: 3, symbol: 'none', lineStyle: { width: 1, color: '#ffca28' } },
+        { name: 'DEA', type: 'line', data: intradayMacd.map(function(d) { return d.dea; }), xAxisIndex: 2, yAxisIndex: 3, symbol: 'none', lineStyle: { width: 1, color: '#42a5f5' } }
       ]
     }, true);
+  }
+
+  function formatPercentByPrice(value) {
+    if (!previousClose || previousClose <= 0) return '--';
+    var pct = (value - previousClose) / previousClose * 100;
+    return (pct > 0 ? '+' : '') + pct.toFixed(2) + '%';
+  }
+
+  function formatIntradayTooltip(params) {
+    var index = params && params.length ? params[0].dataIndex : -1;
+    var point = index >= 0 ? intradayData[index] : null;
+    if (!point) return '';
+    var colorClass = point.price >= previousClose ? 'buy' : 'sell';
+    var html = '<div>' + point.time + '</div>';
+    html += '<div>价格：<span class="' + colorClass + '">' + point.price.toFixed(2) + '</span></div>';
+    html += '<div>涨跌幅：<span class="' + colorClass + '">' + formatPercentByPrice(point.price) + '</span></div>';
+    html += '<div>成交量：' + point.volume + '</div>';
+    return html;
   }
 
   function renderKLine(data, macdData) {
@@ -268,6 +299,7 @@ object EChartsHtmlBuilder {
 
   window.updateRealtimeData = function(payload) {
     if (!payload) return;
+    previousClose = payload.previousClose || previousClose;
     intradayData = payload.intradayData || intradayData;
     intradayMacd = payload.intradayMacd || intradayMacd;
     tradeDetails = payload.tradeDetails || tradeDetails;
