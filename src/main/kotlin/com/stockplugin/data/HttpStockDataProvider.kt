@@ -19,13 +19,25 @@ class HttpStockDataProvider : StockDataProvider {
         .build()
 
     // ---- secid 计算 ----
+    // 东财搜索返回的 QuoteID 可直接作为 secid，例如 1.000001、0.399006、90.BK1663。
     // 沪市(6/5开头6位) -> 1.xxx
     // 深市(0/3开头6位) -> 0.xxx
     // 港股(5位数字)    -> 116.xxx
+    // 板块(BK开头)     -> 90.xxx
     // 美股(字母)       -> 105.xxx
     private fun toSecid(symbol: String): String {
         val s = symbol.trim().uppercase()
+        val alias = when (s) {
+            "大盘", "沪指", "上证", "上证指数" -> "1.000001"
+            "创业板", "创业板指", "创业板指数" -> "0.399006"
+            "深成指", "深证成指", "深证指数" -> "0.399001"
+            "科创50", "科创板50" -> "1.000688"
+            else -> null
+        }
+        if (alias != null) return alias
         return when {
+            Regex("^\\d+\\..+").matches(s) -> s
+            s.startsWith("BK") -> "90.$s"
             s.length == 6 && s.all { it.isDigit() } -> {
                 if (s.startsWith("6") || s.startsWith("5")) "1.$s" else "0.$s"
             }
@@ -49,13 +61,17 @@ class HttpStockDataProvider : StockDataProvider {
                 val code = obj["Code"]?.jsonPrimitive?.content ?: return@mapNotNull null
                 val name = obj["Name"]?.jsonPrimitive?.content ?: return@mapNotNull null
                 val marketCode = obj["MktNum"]?.jsonPrimitive?.content ?: "0"
+                val quoteId = obj["QuoteID"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["ID"]?.jsonPrimitive?.contentOrNull
                 val market = when {
+                    quoteId?.startsWith("90.") == true -> "板块"
+                    obj["SecurityTypeName"]?.jsonPrimitive?.contentOrNull == "指数" -> "指数"
                     code.length == 6 && code.all { it.isDigit() } ->
                         if (marketCode == "1" || code.startsWith("6")) "A-SHARE" else "A-SHARE"
                     code.length == 5 && code.all { it.isDigit() } -> "HK"
                     else -> "US"
                 }
-                StockSearchResult(symbol = code, name = name, market = market)
+                StockSearchResult(symbol = code, name = name, market = market, quoteId = quoteId)
             }
         } catch (_: Exception) {
             emptyList()
@@ -241,18 +257,7 @@ class HttpStockDataProvider : StockDataProvider {
         val root = parseJsonObject(body)
         val trends = root["data"]?.jsonObject?.get("trends")?.jsonArray ?: return emptyList()
 
-        return trends.mapNotNull { elem ->
-            val parts = elem.jsonPrimitive.content.split(",")
-            if (parts.size < 5) return@mapNotNull null
-            // time,price,change,changePercent,volume,amount,avgPrice
-            val timeFull = parts[0]
-            val timeShort = if (timeFull.length >= 16) timeFull.substring(11, 16) else timeFull
-            IntradayPoint(
-                time = timeShort,
-                price = parts[1].toDoubleOrNull() ?: 0.0,
-                volume = parts[4].toLongOrNull() ?: 0L
-            )
-        }
+        return EastMoneyIntradayParser.parseRows(trends.map { it.jsonPrimitive.content })
     }
 
     private suspend fun getTencentIntraday(symbol: String): List<IntradayPoint> {
@@ -407,6 +412,27 @@ internal object TencentIntradayParser {
 
     private fun formatMinute(raw: String): String {
         return if (raw.length == 4) "${raw.substring(0, 2)}:${raw.substring(2, 4)}" else raw
+    }
+}
+
+internal object EastMoneyIntradayParser {
+    fun parseRows(rows: List<String>): List<IntradayPoint> {
+        return rows.mapNotNull { row ->
+            val parts = row.split(",")
+            if (parts.size < 5) return@mapNotNull null
+            val timeFull = parts[0]
+            val timeShort = if (timeFull.length >= 16) timeFull.substring(11, 16) else timeFull
+            if (!isContinuousIntradayTime(timeShort)) return@mapNotNull null
+            IntradayPoint(
+                time = timeShort,
+                price = parts[1].toDoubleOrNull() ?: return@mapNotNull null,
+                volume = parts[4].toLongOrNull() ?: 0L
+            )
+        }
+    }
+
+    fun isContinuousIntradayTime(time: String): Boolean {
+        return time >= "09:30" && time <= "15:00"
     }
 }
 

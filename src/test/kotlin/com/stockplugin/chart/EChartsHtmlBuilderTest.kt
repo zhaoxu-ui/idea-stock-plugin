@@ -46,7 +46,10 @@ class EChartsHtmlBuilderTest {
         val html = EChartsHtmlBuilder.buildChartHtml(
             symbol = "600004",
             name = "白云机场",
-            intraday = listOf(IntradayPoint("09:56", 8.21, 120L)),
+            intraday = listOf(
+                IntradayPoint("09:15", 40.00, 5000L),
+                IntradayPoint("09:56", 37.20, 120L)
+            ),
             klineDay = emptyList(),
             klineWeek = emptyList(),
             klineMonth = emptyList(),
@@ -63,6 +66,9 @@ class EChartsHtmlBuilderTest {
         assertContains(html, "position: 'right'")
         assertContains(html, "animation: false")
         assertContains(html, "markLine: previousClose > 0 ? { animation: false")
+        assertContains(html, "isContinuousIntradayTime")
+        assertContains(html, "displayIntradayData")
+        assertFalse(html.contains("\"time\":\"09:15\""))
     }
 
     @Test

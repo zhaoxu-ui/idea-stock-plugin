@@ -163,7 +163,7 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
             menuItem.addActionListener {
                 searchField.text = item.symbol
                 popupMenu.isVisible = false
-                addStock()
+                addStock(item.quoteId ?: item.symbol)
             }
             popupMenu.add(menuItem)
         }
@@ -181,8 +181,8 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
         }
     }
 
-    private fun addStock() {
-        val symbol = searchField.text.trim().uppercase()
+    private fun addStock(symbolOverride: String? = null) {
+        val symbol = (symbolOverride ?: searchField.text).trim().uppercase()
         if (symbol.isEmpty()) return
 
         scope.launch {

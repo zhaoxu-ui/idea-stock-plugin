@@ -19,6 +19,46 @@ class HttpStockDataProviderTest {
     }
 
     @Test
+    fun `gets quote for Shanghai composite by alias and secid`() = runBlocking {
+        val aliasQuote = provider.getQuote("大盘")
+        val secidQuote = provider.getQuote("1.000001")
+
+        assertEquals("上证指数", aliasQuote.name)
+        assertEquals("上证指数", secidQuote.name)
+        assertTrue(aliasQuote.price > 0.0)
+        assertTrue(secidQuote.price > 0.0)
+    }
+
+    @Test
+    fun `gets quote for ChiNext index by alias and secid`() = runBlocking {
+        val aliasQuote = provider.getQuote("创业板")
+        val secidQuote = provider.getQuote("0.399006")
+
+        assertEquals("创业板指", aliasQuote.name)
+        assertEquals("创业板指", secidQuote.name)
+        assertTrue(aliasQuote.price > 0.0)
+        assertTrue(secidQuote.price > 0.0)
+    }
+
+    @Test
+    fun `keeps EastMoney quote id when searching indices and boards`() = runBlocking {
+        val results = provider.search("创业板")
+
+        val index = results.first { it.name == "创业板指" }
+        assertEquals("399006", index.symbol)
+        assertEquals("0.399006", index.quoteId)
+        assertEquals("指数", index.market)
+    }
+
+    @Test
+    fun `gets quote for EastMoney board quote id`() = runBlocking {
+        val quote = provider.getQuote("90.BK1663")
+
+        assertEquals("大盘股", quote.name)
+        assertTrue(quote.price > 0.0)
+    }
+
+    @Test
     fun `gets daily weekly and monthly kline points for Shanghai stock`() = runBlocking {
         listOf(KLinePeriod.DAY, KLinePeriod.WEEK, KLinePeriod.MONTH).forEach { period ->
             val points = provider.getKLine("600004", period)
@@ -48,6 +88,21 @@ class HttpStockDataProviderTest {
         )
 
         assertEquals(listOf(163L, 516L, 1250L), points.map { it.volume })
+    }
+
+    @Test
+    fun `parses EastMoney intraday without opening auction points`() {
+        val points = EastMoneyIntradayParser.parseRows(
+            listOf(
+                "2026-06-04 09:15,40.00,0,0,100,400000,40.00",
+                "2026-06-04 09:25,36.50,0,0,200,730000,36.50",
+                "2026-06-04 09:30,36.60,0,0,300,1098000,36.60",
+                "2026-06-04 10:00,37.20,0,0,400,1488000,37.20"
+            )
+        )
+
+        assertEquals(listOf("09:30", "10:00"), points.map { it.time })
+        assertEquals(listOf(36.60, 37.20), points.map { it.price })
     }
 
     @Test

@@ -80,7 +80,8 @@ data class IntradaySignalReport(
 data class StockSearchResult(
     val symbol: String,
     val name: String,
-    val market: String
+    val market: String,
+    val quoteId: String? = null
 )
 
 enum class KLinePeriod {
