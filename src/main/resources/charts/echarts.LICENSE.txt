@@ -1,0 +1,3 @@
+Apache ECharts 5.5.0
+License: Apache-2.0
+Source: https://www.npmjs.com/package/echarts/v/5.5.0

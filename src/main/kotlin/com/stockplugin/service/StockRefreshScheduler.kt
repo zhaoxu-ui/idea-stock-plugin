@@ -10,7 +10,6 @@ class StockRefreshScheduler {
 
     private var refreshJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var isRefreshing = false
     private var onRefresh: (() -> Unit)? = null
 
     fun setRefreshCallback(callback: () -> Unit) {
@@ -23,13 +22,10 @@ class StockRefreshScheduler {
 
         refreshJob = scope.launch {
             while (isActive) {
-                if (TradingSession.isAutoRefreshTime() && !isRefreshing) {
-                    isRefreshing = true
+                if (TradingSession.isAutoRefreshTime()) {
                     try {
                         onRefresh?.invoke()
                     } catch (_: Exception) {
-                    } finally {
-                        isRefreshing = false
                     }
                 }
                 delay(TRADING_REFRESH_INTERVAL_SECONDS * 1000L)

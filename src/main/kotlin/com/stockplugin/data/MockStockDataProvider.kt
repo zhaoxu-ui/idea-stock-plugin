@@ -223,5 +223,30 @@ class MockStockDataProvider : StockDataProvider {
         }
     }
 
+    override suspend fun getStockNews(symbol: String, name: String, limit: Int): List<NewsItem> {
+        val displayName = name.ifBlank { resolveStock(symbol).name }
+        return mockNews("$displayName 最新资讯", limit)
+    }
+
+    override suspend fun getHotNews(limit: Int): List<NewsItem> {
+        return mockNews("市场热点", limit)
+    }
+
+    override suspend fun getAllNews(limit: Int): List<NewsItem> {
+        return mockNews("财经快讯", limit)
+    }
+
+    private fun mockNews(prefix: String, limit: Int): List<NewsItem> {
+        return (1..limit.coerceIn(1, 20)).map { index ->
+            NewsItem(
+                title = "$prefix $index",
+                summary = "Mock 数据源生成的新闻摘要，用于离线演示和测试。",
+                url = "",
+                source = "Mock",
+                time = LocalDateTime.now().minusMinutes(index.toLong()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+            )
+        }
+    }
+
     private fun round2(v: Double): Double = (v * 100).roundToLong() / 100.0
 }

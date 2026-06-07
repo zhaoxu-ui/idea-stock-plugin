@@ -6,11 +6,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.time.Duration
 
 class StockQuoteService {
 
     private val mockProvider = MockStockDataProvider()
     private val realProvider = HttpStockDataProvider()
+    private val klineCache = ExpiringMemoryCache<String, List<KLinePoint>>(Duration.ofMinutes(5))
+    private val auctionCache = ExpiringMemoryCache<String, List<TradeDetail>>(Duration.ofMinutes(2))
 
     private fun provider(): StockDataProvider {
         return if (StockSettingsService.getInstance().useMockData) mockProvider else realProvider
@@ -26,8 +29,13 @@ class StockQuoteService {
     }
 
     suspend fun getKLine(symbol: String, period: KLinePeriod): Result<List<KLinePoint>> {
-        return try { Result.success(provider().getKLine(symbol, period)) }
-        catch (e: Exception) { Result.failure(e) }
+        val key = "${providerKey()}:$symbol:$period"
+        klineCache.get(key)?.let { return Result.success(it) }
+        return try {
+            provider().getKLine(symbol, period).also { klineCache.put(key, it) }.let { Result.success(it) }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     suspend fun getIntraday(symbol: String): Result<List<IntradayPoint>> {
@@ -41,7 +49,27 @@ class StockQuoteService {
     }
 
     suspend fun getAuctionDetails(symbol: String): Result<List<TradeDetail>> {
-        return try { Result.success(provider().getAuctionDetails(symbol)) }
+        val key = "${providerKey()}:$symbol"
+        auctionCache.get(key)?.let { return Result.success(it) }
+        return try {
+            provider().getAuctionDetails(symbol).also { auctionCache.put(key, it) }.let { Result.success(it) }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getStockNews(symbol: String, name: String, limit: Int = 20): Result<List<NewsItem>> {
+        return try { Result.success(provider().getStockNews(symbol, name, limit)) }
+        catch (e: Exception) { Result.failure(e) }
+    }
+
+    suspend fun getHotNews(limit: Int = 20): Result<List<NewsItem>> {
+        return try { Result.success(provider().getHotNews(limit)) }
+        catch (e: Exception) { Result.failure(e) }
+    }
+
+    suspend fun getAllNews(limit: Int = 20): Result<List<NewsItem>> {
+        return try { Result.success(provider().getAllNews(limit)) }
         catch (e: Exception) { Result.failure(e) }
     }
 
@@ -58,5 +86,9 @@ class StockQuoteService {
     companion object {
         fun getInstance(): StockQuoteService =
             ApplicationManager.getApplication().getService(StockQuoteService::class.java)
+    }
+
+    private fun providerKey(): String {
+        return if (StockSettingsService.getInstance().useMockData) "mock" else "real"
     }
 }

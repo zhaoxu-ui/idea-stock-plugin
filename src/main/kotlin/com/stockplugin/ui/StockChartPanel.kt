@@ -1,6 +1,7 @@
 package com.stockplugin.ui
 
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.ui.JBColor
 import com.intellij.ui.jcef.JBCefApp
 import com.intellij.ui.jcef.JBCefBrowser
@@ -16,6 +17,7 @@ import javax.swing.JLabel
 import javax.swing.JPanel
 
 class StockChartPanel : JPanel(BorderLayout()) {
+    private val logger = Logger.getInstance(StockChartPanel::class.java)
 
     private var browser: JBCefBrowser? = null
     private val cardLayout = CardLayout()
@@ -58,17 +60,29 @@ class StockChartPanel : JPanel(BorderLayout()) {
         loadJob = scope.launch {
             try {
                 val service = StockQuoteService.getInstance()
-                val intraday = service.getIntraday(symbol).getOrDefault(emptyList())
-                val dayK = service.getKLine(symbol, KLinePeriod.DAY).getOrDefault(emptyList())
-                val weekK = service.getKLine(symbol, KLinePeriod.WEEK).getOrDefault(emptyList())
-                val monthK = service.getKLine(symbol, KLinePeriod.MONTH).getOrDefault(emptyList())
-                val auctionDetails = service.getAuctionDetails(symbol).getOrDefault(emptyList())
-                val tradeDetails = service.getTradeDetails(symbol, 60).getOrDefault(emptyList())
+                val snapshot = StockChartDataSnapshot.fromResults(
+                    intraday = service.getIntraday(symbol),
+                    dayK = service.getKLine(symbol, KLinePeriod.DAY),
+                    weekK = service.getKLine(symbol, KLinePeriod.WEEK),
+                    monthK = service.getKLine(symbol, KLinePeriod.MONTH),
+                    auctionDetails = service.getAuctionDetails(symbol),
+                    tradeDetails = service.getTradeDetails(symbol, 60)
+                )
                 val resolvedPreviousClose = resolvePreviousClose(symbol, previousClose)
 
                 val settings = StockSettingsService.getInstance()
                 val html = EChartsHtmlBuilder.buildChartHtml(
-                    symbol, name, intraday, dayK, weekK, monthK, auctionDetails, tradeDetails, resolvedPreviousClose, settings.redUpGreenDown
+                    symbol,
+                    name,
+                    snapshot.intraday,
+                    snapshot.dayK,
+                    snapshot.weekK,
+                    snapshot.monthK,
+                    snapshot.auctionDetails,
+                    snapshot.tradeDetails,
+                    resolvedPreviousClose,
+                    settings.redUpGreenDown,
+                    warnings = snapshot.warnings
                 )
 
                 ApplicationManager.getApplication().invokeLater {
@@ -111,11 +125,11 @@ class StockChartPanel : JPanel(BorderLayout()) {
                     try {
                         browser?.cefBrowser?.executeJavaScript(script, "about:blank", 0)
                     } catch (e: Exception) {
-                        println("[StockPlugin] realtime chart update failed: ${e.message}")
+                        logger.warn("Realtime chart update failed for $symbol", e)
                     }
                 }
             } catch (e: Exception) {
-                println("[StockPlugin] realtime chart data failed: ${e.message}")
+                logger.warn("Realtime chart data failed for $symbol", e)
             }
         }
     }
@@ -147,5 +161,44 @@ internal object StockChartPanelLoadPolicy {
         forceRefresh: Boolean
     ): Boolean {
         return forceRefresh || hadError || currentSymbol != nextSymbol
+    }
+}
+
+internal data class StockChartDataSnapshot(
+    val intraday: List<IntradayPoint>,
+    val dayK: List<KLinePoint>,
+    val weekK: List<KLinePoint>,
+    val monthK: List<KLinePoint>,
+    val auctionDetails: List<TradeDetail>,
+    val tradeDetails: List<TradeDetail>,
+    val warnings: List<String>
+) {
+    companion object {
+        fun fromResults(
+            intraday: Result<List<IntradayPoint>>,
+            dayK: Result<List<KLinePoint>>,
+            weekK: Result<List<KLinePoint>>,
+            monthK: Result<List<KLinePoint>>,
+            auctionDetails: Result<List<TradeDetail>>,
+            tradeDetails: Result<List<TradeDetail>>
+        ): StockChartDataSnapshot {
+            val warnings = mutableListOf<String>()
+            return StockChartDataSnapshot(
+                intraday = intraday.valueOrWarning("分时", warnings),
+                dayK = dayK.valueOrWarning("日K", warnings),
+                weekK = weekK.valueOrWarning("周K", warnings),
+                monthK = monthK.valueOrWarning("月K", warnings),
+                auctionDetails = auctionDetails.valueOrWarning("集合竞价", warnings),
+                tradeDetails = tradeDetails.valueOrWarning("成交明细", warnings),
+                warnings = warnings
+            )
+        }
+
+        private fun <T> Result<List<T>>.valueOrWarning(label: String, warnings: MutableList<String>): List<T> {
+            return getOrElse {
+                warnings.add("${label}加载失败：${it.message ?: it::class.java.simpleName}")
+                emptyList()
+            }
+        }
     }
 }

@@ -70,6 +70,7 @@ class StockSettingsConfigurable : Configurable {
         addRow("请求超时（秒）:", timeoutField)
         addRow("代理地址:", proxyHostField)
         addRow("代理端口:", proxyPortField)
+        addRow("插件作者:", JLabel("魏少杰"))
 
         reset()
         return panel
@@ -97,7 +98,7 @@ class StockSettingsConfigurable : Configurable {
         settings.redUpGreenDown = redUpCheck.isSelected
         settings.useMockData = useMockCheck.isSelected
         settings.dataSourceBaseUrl = baseUrlField.text.trim()
-        settings.requestTimeoutSeconds = timeoutField.text.toIntOrNull() ?: 10
+        settings.requestTimeoutSeconds = timeoutField.text.toIntOrNull() ?: 4
         settings.proxyHost = proxyHostField.text.trim()
         settings.proxyPort = proxyPortField.text.toIntOrNull() ?: 0
 

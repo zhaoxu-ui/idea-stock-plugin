@@ -1,6 +1,7 @@
 package com.stockplugin.ui
 
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.ui.components.JBScrollPane
@@ -24,6 +25,7 @@ import javax.swing.*
 
 class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
 
+    private val logger = Logger.getInstance(StockToolWindowPanel::class.java)
     private val watchlistService = WatchlistService.getInstance()
     private val quoteService = StockQuoteService.getInstance()
     private val settingsService = StockSettingsService.getInstance()
@@ -42,6 +44,7 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
     private val watchlistTable = WatchlistTable()
     private val detailPanel = StockDetailPanel()
     private val chartPanel = StockChartPanel()
+    private val newsPanel = StockNewsPanel()
 
     private val quotes = mutableMapOf<String, StockQuote>()
     private val refreshing = AtomicBoolean(false)
@@ -81,7 +84,10 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
         splitBottom.resizeWeight = 0.3
         splitBottom.dividerLocation = 120
         splitBottom.topComponent = detailScroll
-        splitBottom.bottomComponent = chartPanel
+        val contentTabs = JTabbedPane()
+        contentTabs.addTab("图表", chartPanel)
+        contentTabs.addTab("资讯", newsPanel)
+        splitBottom.bottomComponent = contentTabs
         bottomPanel.add(splitBottom, BorderLayout.CENTER)
 
         splitPane.bottomComponent = bottomPanel
@@ -112,12 +118,13 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
             addStock()
         }
         removeButton.addActionListener { removeSelectedStock() }
-        refreshButton.addActionListener { refreshAll() }
+        refreshButton.addActionListener { refreshAll(refreshNews = true) }
 
         watchlistTable.onStockSelected = { symbol ->
             val quote = quotes[symbol]
             detailPanel.updateQuote(quote)
             chartPanel.loadCharts(symbol, quote?.name ?: symbol, quote?.previousClose ?: 0.0)
+            newsPanel.loadNews(symbol, quote?.name ?: symbol)
         }
 
         scheduler.setRefreshCallback { refreshAll() }
@@ -145,12 +152,15 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
         searchJob = scope.launch {
             delay(300) // 防抖 300ms
             val results = quoteService.search(keyword)
-            if (disposed || results.isEmpty()) return@launch
+            if (disposed) return@launch
 
             ApplicationManager.getApplication().invokeLater {
                 if (disposed) return@invokeLater
-                if (searchField.text.trim() != keyword) return@invokeLater
-                showSearchResults(results)
+                if (StockSearchPopupPolicy.shouldShowResults(searchField.text.trim(), keyword, results.size)) {
+                    showSearchResults(results)
+                } else {
+                    popupMenu.isVisible = false
+                }
             }
         }
     }
@@ -223,11 +233,12 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
             quotes.remove(symbol)
             detailPanel.updateQuote(null)
             chartPanel.clearChart()
+            newsPanel.clearNews()
             refreshTable()
         }
     }
 
-    private fun refreshAll() {
+    private fun refreshAll(refreshNews: Boolean = false) {
         if (!refreshing.compareAndSet(false, true)) return
 
         scope.launch {
@@ -242,7 +253,7 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
                     )
                     results.forEach { (symbol, result) ->
                         result.onSuccess { quotes[symbol] = it }
-                            .onFailure { println("[StockPlugin] refresh $symbol failed: ${it.message}") }
+                            .onFailure { logger.warn("Refresh quote failed for $symbol", it) }
                     }
                     refreshTable()
                     val selected = watchlistTable.getSelectedSymbol()
@@ -254,6 +265,9 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
                                 quotes[selected]?.name ?: selected,
                                 quotes[selected]?.previousClose ?: 0.0
                             )
+                        }
+                        if (refreshNews) {
+                            newsPanel.refreshNews()
                         }
                     }
                     if (searchActive) {
@@ -303,6 +317,7 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
         scheduler.destroy()
         scope.cancel()
         chartPanel.dispose()
+        newsPanel.dispose()
     }
 }
 
@@ -313,5 +328,11 @@ internal object StockSearchFocusPolicy {
 
     fun shouldRefreshChartRealtime(searchActive: Boolean): Boolean {
         return !searchActive
+    }
+}
+
+internal object StockSearchPopupPolicy {
+    fun shouldShowResults(currentKeyword: String, requestedKeyword: String, resultCount: Int): Boolean {
+        return currentKeyword == requestedKeyword && resultCount > 0
     }
 }

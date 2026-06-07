@@ -17,7 +17,7 @@ class StockSettingsService : PersistentStateComponent<StockSettingsService.State
         var refreshIntervalSeconds: Int = 1,
         var redUpGreenDown: Boolean = true,
         var dataSourceBaseUrl: String = "http://localhost:8080",
-        var requestTimeoutSeconds: Int = 10,
+        var requestTimeoutSeconds: Int = 4,
         var useMockData: Boolean = false,
         var proxyHost: String = "",
         var proxyPort: Int = 0

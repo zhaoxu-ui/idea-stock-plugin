@@ -42,6 +42,26 @@ class EChartsHtmlBuilderTest {
     }
 
     @Test
+    fun `chart html uses provided local echarts script url instead of cdn`() {
+        val html = EChartsHtmlBuilder.buildChartHtml(
+            symbol = "600004",
+            name = "白云机场",
+            intraday = emptyList(),
+            klineDay = emptyList(),
+            klineWeek = emptyList(),
+            klineMonth = emptyList(),
+            auctionDetails = emptyList(),
+            tradeDetails = emptyList(),
+            previousClose = 8.40,
+            redUpGreenDown = true,
+            echartsScriptUrl = "data:text/javascript;base64,ZXhhbXBsZQ=="
+        )
+
+        assertContains(html, "data:text/javascript;base64,ZXhhbXBsZQ==")
+        assertFalse(html.contains("cdn.jsdelivr.net"))
+    }
+
+    @Test
     fun `intraday chart shows percent axis and tooltip fields`() {
         val html = EChartsHtmlBuilder.buildChartHtml(
             symbol = "600004",
@@ -87,5 +107,26 @@ class EChartsHtmlBuilderTest {
         )
 
         assertContains(html, "return '--';")
+    }
+
+    @Test
+    fun `chart html renders load warnings`() {
+        val html = EChartsHtmlBuilder.buildChartHtml(
+            symbol = "600004",
+            name = "白云机场",
+            intraday = emptyList(),
+            klineDay = emptyList(),
+            klineWeek = emptyList(),
+            klineMonth = emptyList(),
+            auctionDetails = emptyList(),
+            tradeDetails = emptyList(),
+            previousClose = 8.40,
+            redUpGreenDown = true,
+            echartsScriptUrl = "data:text/javascript;base64,ZXhhbXBsZQ==",
+            warnings = listOf("分时加载失败：接口超时")
+        )
+
+        assertContains(html, "warningBar")
+        assertContains(html, "分时加载失败：接口超时")
     }
 }

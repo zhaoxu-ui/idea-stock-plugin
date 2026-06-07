@@ -12,8 +12,16 @@ object EChartsHtmlBuilder {
             .replace("\n", "\\n") + "\""
     }
 
+    private fun jsAttr(value: String): String {
+        return value
+            .replace("&", "&amp;")
+            .replace("\"", "&quot;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+    }
+
     private fun continuousIntradayOrOriginal(intraday: List<IntradayPoint>): List<IntradayPoint> {
-        val continuous = intraday.filter { EastMoneyIntradayParser.isContinuousIntradayTime(it.time) }
+        val continuous = intraday.filter { EastMoneyParsers.isContinuousIntradayTime(it.time) }
         return continuous.ifEmpty { intraday }
     }
 
@@ -54,7 +62,9 @@ object EChartsHtmlBuilder {
         auctionDetails: List<TradeDetail>,
         tradeDetails: List<TradeDetail>,
         previousClose: Double = 0.0,
-        redUpGreenDown: Boolean
+        redUpGreenDown: Boolean,
+        echartsScriptUrl: String = EChartsAssetLoader.scriptUrl,
+        warnings: List<String> = emptyList()
     ): String {
         val upColor = if (redUpGreenDown) "#ef5350" else "#26a69a"
         val downColor = if (redUpGreenDown) "#26a69a" else "#ef5350"
@@ -73,10 +83,11 @@ object EChartsHtmlBuilder {
 <meta charset="utf-8"/>
 <style>
   html, body { margin: 0; padding: 0; height: 100%; background: #2b2b2b; color: #bbb; font-family: -apple-system, sans-serif; }
-  .tab-bar { display: flex; background: #3c3f41; border-bottom: 1px solid #555; }
+  body { display: flex; flex-direction: column; min-height: 0; }
+  .tab-bar { display: flex; flex: 0 0 auto; background: #3c3f41; border-bottom: 1px solid #555; }
   .tab { padding: 6px 16px; cursor: pointer; font-size: 13px; color: #aaa; border-bottom: 2px solid transparent; }
   .tab.active { color: #fff; border-bottom-color: #4a9eff; }
-  .chart-container { width: 100%; height: calc(100% - 36px); }
+  .chart-container { width: 100%; flex: 1 1 auto; min-height: 0; position: relative; }
   #chart { width: 100%; height: 100%; }
   #tablePanel { display: none; height: 100%; overflow: auto; padding: 8px; box-sizing: border-box; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -95,11 +106,14 @@ object EChartsHtmlBuilder {
   .signal-section { margin-bottom: 18px; }
   .signal-section-title { color: #ddd; font-size: 14px; margin-bottom: 8px; }
   .signal-reason { padding: 8px 10px; margin-bottom: 7px; background: #333638; border-left: 3px solid #4a9eff; }
+  .warning-bar { display: none; padding: 6px 10px; background: #4a3f24; color: #f5d27a; font-size: 12px; border-bottom: 1px solid #66552b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .warning-bar.visible { display: block; }
   #error { display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #ef5350; font-size: 14px; }
 </style>
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js" onerror="document.getElementById('error').style.display='block'; document.getElementById('chart').style.display='none';"></script>
+<script src="${jsAttr(echartsScriptUrl)}" onerror="document.getElementById('error').style.display='block'; document.getElementById('chart').style.display='none';"></script>
 </head>
 <body>
+<div id="warningBar" class="warning-bar"></div>
 <div class="tab-bar">
   <div class="tab active" onclick="switchTab(this, 'intraday')">分时</div>
   <div class="tab" onclick="switchTab(this, 'day')">日K</div>
@@ -128,6 +142,7 @@ object EChartsHtmlBuilder {
   var macdMonth = ${formatJsArray(macdMonth.map { """{"time":${jsString(it.time)},"dif":${it.dif},"dea":${it.dea},"macd":${it.macd}}""" })};
   var auctionDetails = ${formatJsArray(auctionDetails.map { """{"time":${jsString(it.time)},"price":${it.price},"volume":${it.volume},"amount":${it.amount},"side":${jsString(it.side)}}""" })};
   var tradeDetails = ${formatJsArray(tradeDetails.map { """{"time":${jsString(it.time)},"price":${it.price},"volume":${it.volume},"amount":${it.amount},"side":${jsString(it.side)}}""" })};
+  var chartWarnings = ${formatJsArray(warnings.map { jsString(it) })};
   var signalReport = {"label":${jsString(signalReport.label)},"score":${signalReport.score},"maxScore":${signalReport.maxScore},"reasons":${formatJsArray(signalReport.reasons.map { jsString(it) })}};
   var intradaySignalReport = {"label":${jsString(intradaySignalReport.label)},"confidence":${jsString(intradaySignalReport.confidence)},"reasons":${formatJsArray(intradaySignalReport.reasons.map { jsString(it) })},"markers":${formatJsArray(intradaySignalReport.markers.map { """{"time":${jsString(it.time)},"price":${it.price},"label":${jsString(it.label)},"type":${jsString(it.type)}}""" })}};
 
@@ -144,6 +159,18 @@ object EChartsHtmlBuilder {
     else if (type === 'day') renderKLine(klineDay, macdDay);
     else if (type === 'week') renderKLine(klineWeek, macdWeek);
     else if (type === 'month') renderKLine(klineMonth, macdMonth);
+  }
+
+  function renderWarnings() {
+    var bar = document.getElementById('warningBar');
+    if (!bar) return;
+    if (!chartWarnings || chartWarnings.length === 0) {
+      bar.classList.remove('visible');
+      bar.textContent = '';
+      return;
+    }
+    bar.textContent = chartWarnings.join('；');
+    bar.classList.add('visible');
   }
 
   function showChart() {
@@ -332,6 +359,7 @@ object EChartsHtmlBuilder {
     return value.toFixed(0);
   }
 
+  renderWarnings();
   if (chart) renderIntraday();
   window.addEventListener('resize', function() { if (chart) chart.resize(); });
 </script>

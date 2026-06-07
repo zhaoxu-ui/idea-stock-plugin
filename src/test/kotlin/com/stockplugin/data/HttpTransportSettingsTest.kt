@@ -30,7 +30,7 @@ class HttpTransportSettingsTest {
     fun `falls back to default settings outside IntelliJ application context`() {
         val settings = HttpTransportSettings.currentOrDefault()
 
-        assertEquals(10, settings.requestTimeout.seconds)
+        assertEquals(4, settings.requestTimeout.seconds)
         assertNull(settings.proxyHost)
     }
 

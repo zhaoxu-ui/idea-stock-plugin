@@ -1,13 +1,32 @@
 package com.stockplugin.data
 
 import kotlinx.coroutines.runBlocking
+import java.time.LocalDateTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class HttpStockDataProviderTest {
 
-    private val provider = HttpStockDataProvider()
+    private val provider = HttpStockDataProvider(
+        bodyClient = FixtureBodyClient(
+            mapOf(
+                "searchapi.eastmoney.com/api/suggest/get" to EAST_MONEY_SEARCH_BODY,
+                "secid=1.000001" to eastMoneyQuoteBody("上证指数"),
+                "secid=0.399006" to eastMoneyQuoteBody("创业板指"),
+                "secid=90.BK1663" to eastMoneyQuoteBody("大盘股"),
+                "api/qt/stock/get" to eastMoneyQuoteBody("白云机场"),
+                "api/qt/stock/kline/get" to EAST_MONEY_KLINE_BODY,
+                "api/qt/stock/trends2/get" to EAST_MONEY_INTRADAY_BODY,
+                "api/qt/stock/details/get" to EAST_MONEY_DETAILS_BODY,
+                "news.10jqka.com.cn/tapp/news/push/stock" to TONGHUASHUN_STOCK_NEWS_BODY,
+                "vCB_AllNewsStock" to SINA_STOCK_NEWS_HTML,
+                "zhibo.sina.com.cn/api/zhibo/feed" to SINA_FEED_NEWS_BODY,
+                "xueqiu.com" to XUEQIU_HOT_NEWS_BODY
+            )
+        ),
+        now = { LocalDateTime.of(2026, 6, 8, 10, 30, 0) }
+    )
 
     @Test
     fun `gets quote for Shanghai stock when realtime host closes connection`() = runBlocking {
@@ -15,7 +34,28 @@ class HttpStockDataProviderTest {
 
         assertEquals("600004", quote.symbol)
         assertEquals("白云机场", quote.name)
-        assertTrue(quote.price > 0.0)
+        assertEquals(8.31, quote.price)
+        assertEquals("2026-06-08 10:30:00", quote.updatedAt)
+    }
+
+    @Test
+    fun `falls back to Sina quote when EastMoney quote fails`() = runBlocking {
+        val fallbackProvider = HttpStockDataProvider(
+            bodyClient = FixtureBodyClient(
+                mapOf(
+                    "push2delay.eastmoney.com/api/qt/stock/get" to "",
+                    "push2.eastmoney.com/api/qt/stock/get" to "",
+                    "hq.sinajs.cn" to SINA_QUOTE_BODY
+                )
+            ),
+            now = { LocalDateTime.of(2026, 6, 8, 10, 30, 0) }
+        )
+
+        val quote = fallbackProvider.getQuote("600004")
+
+        assertEquals("白云机场", quote.name)
+        assertEquals(8.35, quote.price)
+        assertEquals(8.00, quote.previousClose)
     }
 
     @Test
@@ -25,8 +65,8 @@ class HttpStockDataProviderTest {
 
         assertEquals("上证指数", aliasQuote.name)
         assertEquals("上证指数", secidQuote.name)
-        assertTrue(aliasQuote.price > 0.0)
-        assertTrue(secidQuote.price > 0.0)
+        assertEquals(8.31, aliasQuote.price)
+        assertEquals(8.31, secidQuote.price)
     }
 
     @Test
@@ -36,8 +76,8 @@ class HttpStockDataProviderTest {
 
         assertEquals("创业板指", aliasQuote.name)
         assertEquals("创业板指", secidQuote.name)
-        assertTrue(aliasQuote.price > 0.0)
-        assertTrue(secidQuote.price > 0.0)
+        assertEquals(8.31, aliasQuote.price)
+        assertEquals(8.31, secidQuote.price)
     }
 
     @Test
@@ -55,7 +95,7 @@ class HttpStockDataProviderTest {
         val quote = provider.getQuote("90.BK1663")
 
         assertEquals("大盘股", quote.name)
-        assertTrue(quote.price > 0.0)
+        assertEquals(8.31, quote.price)
     }
 
     @Test
@@ -63,8 +103,8 @@ class HttpStockDataProviderTest {
         listOf(KLinePeriod.DAY, KLinePeriod.WEEK, KLinePeriod.MONTH).forEach { period ->
             val points = provider.getKLine("600004", period)
 
-            assertTrue(points.isNotEmpty(), "$period should return kline points")
-            assertTrue(points.last().close > 0.0, "$period should include close price")
+            assertEquals("2026-06-06", points.last().time)
+            assertEquals(8.30, points.last().close)
         }
     }
 
@@ -74,12 +114,31 @@ class HttpStockDataProviderTest {
 
         assertTrue(points.isNotEmpty())
         assertTrue(points.first().time.contains(":"))
-        assertTrue(points.last().price > 0.0)
+        assertEquals(listOf("09:30", "10:00"), points.map { it.time })
+        assertEquals(8.35, points.last().price)
+    }
+
+    @Test
+    fun `falls back to Sina intraday when EastMoney and Tencent intraday fail`() = runBlocking {
+        val fallbackProvider = HttpStockDataProvider(
+            bodyClient = FixtureBodyClient(
+                mapOf(
+                    "push2his.eastmoney.com/api/qt/stock/trends2/get" to "",
+                    "web.ifzq.gtimg.cn/appstock/app/minute/query" to "",
+                    "CN_MinlineService.getMinlineData" to SINA_INTRADAY_BODY
+                )
+            )
+        )
+
+        val points = fallbackProvider.getIntraday("600004")
+
+        assertEquals(listOf("09:30", "09:31"), points.map { it.time })
+        assertEquals(listOf(8.04, 8.03), points.map { it.price })
     }
 
     @Test
     fun `parses Tencent intraday cumulative volume as minute volume`() {
-        val points = TencentIntradayParser.parseRows(
+        val points = TencentParsers.parseIntradayRows(
             listOf(
                 "0930 8.31 163 135453.00",
                 "0931 8.29 679 563419.00",
@@ -92,7 +151,7 @@ class HttpStockDataProviderTest {
 
     @Test
     fun `parses EastMoney intraday without opening auction points`() {
-        val points = EastMoneyIntradayParser.parseRows(
+        val points = EastMoneyParsers.parseIntradayRows(
             listOf(
                 "2026-06-04 09:15,40.00,0,0,100,400000,40.00",
                 "2026-06-04 09:25,36.50,0,0,200,730000,36.50",
@@ -111,13 +170,13 @@ class HttpStockDataProviderTest {
 
         assertTrue(details.isNotEmpty())
         assertTrue(details.first().time.contains(":"))
-        assertTrue(details.first().price > 0.0)
-        assertTrue(details.first().volume > 0L)
+        assertEquals("09:30:01", details.first().time)
+        assertEquals(8.30, details.first().price)
     }
 
     @Test
     fun `parses latest trade details from continuous trading rows only`() {
-        val details = EastMoneyTradeDetailParser.parseLatest(
+        val details = EastMoneyParsers.parseLatestTradeRows(
             rows = listOf(
                 "09:15:04,8.31,1,0,4",
                 "09:25:01,8.31,163,32,2",
@@ -136,12 +195,13 @@ class HttpStockDataProviderTest {
         val details = provider.getAuctionDetails("600004")
 
         assertTrue(details.isNotEmpty())
-        assertTrue(details.all { EastMoneyTradeDetailParser.isAuctionTime(it.time) })
+        assertEquals(listOf("09:15:04", "15:00:00"), details.map { it.time })
+        assertTrue(details.all { EastMoneyParsers.isAuctionTime(it.time) })
     }
 
     @Test
     fun `parses opening and closing auction trade details`() {
-        val details = EastMoneyTradeDetailParser.parseAuction(
+        val details = EastMoneyParsers.parseAuctionTradeRows(
             rows = listOf(
                 "09:15:04,8.31,1,0,4",
                 "09:25:01,8.31,163,32,2",
@@ -153,5 +213,199 @@ class HttpStockDataProviderTest {
         )
 
         assertEquals(listOf("09:15:04", "15:00:00"), details.map { it.time })
+    }
+
+    @Test
+    fun `gets stock news from Tonghuashun first`() = runBlocking {
+        val news = provider.getStockNews("600004", "白云机场", 5)
+
+        assertTrue(news.isNotEmpty())
+        assertEquals("同花顺", news.first().source)
+        assertEquals("白云机场口岸客流攀升", news.first().title)
+    }
+
+    @Test
+    fun `falls back to Sina stock news when Tonghuashun stock news fails`() = runBlocking {
+        val fallbackProvider = HttpStockDataProvider(
+            bodyClient = FixtureBodyClient(
+                mapOf(
+                    "news.10jqka.com.cn/tapp/news/push/stock" to "",
+                    "vCB_AllNewsStock" to SINA_STOCK_NEWS_HTML
+                )
+            )
+        )
+
+        val news = fallbackProvider.getStockNews("600004", "白云机场", 5)
+
+        assertTrue(news.isNotEmpty())
+        assertEquals("新浪财经", news.first().source)
+        assertEquals("白云机场国际3号货站即将投运", news.first().title)
+    }
+
+    @Test
+    fun `gets hot news from compatible sources and skips blocked source`() = runBlocking {
+        val fallbackProvider = HttpStockDataProvider(
+            bodyClient = FixtureBodyClient(
+                mapOf(
+                    "news.10jqka.com.cn/tapp/news/push/stock" to TONGHUASHUN_STOCK_NEWS_BODY,
+                    "zhibo.sina.com.cn/api/zhibo/feed" to SINA_FEED_NEWS_BODY,
+                    "xueqiu.com/statuses/hot/listV2.json" to XUEQIU_WAF_BODY
+                )
+            )
+        )
+
+        val news = fallbackProvider.getHotNews(10)
+
+        assertTrue(news.any { it.source == "同花顺" })
+        assertTrue(news.any { it.source == "新浪财经" })
+        assertTrue(news.none { it.source == "雪球" && it.title.contains("WAF") })
+    }
+
+    private class FixtureBodyClient(private val bodies: Map<String, String>) : HttpBodyClient {
+        override suspend fun getBody(urls: List<String>, symbol: String): String {
+            val errors = mutableListOf<Exception>()
+            urls.forEach { url ->
+                val body = bodies.entries.firstOrNull { (marker, _) -> url.contains(marker) }?.value
+                if (body == null) return@forEach
+                if (body.isNotBlank()) return body
+                errors.add(IllegalStateException("empty fixture response"))
+            }
+            throw RuntimeException("No fixture for $symbol: ${urls.joinToString()}", errors.lastOrNull())
+        }
+    }
+
+    private companion object {
+        private val EAST_MONEY_SEARCH_BODY = """
+            {
+              "QuotationCodeTable": {
+                "Data": [
+                  {"Code":"399006","Name":"创业板指","MktNum":"0","QuoteID":"0.399006","SecurityTypeName":"指数"}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        private fun eastMoneyQuoteBody(name: String): String = """
+            {
+              "data": {
+                "f43":831,
+                "f44":845,
+                "f45":820,
+                "f46":825,
+                "f47":12000,
+                "f48":9980000.0,
+                "f57":"600004",
+                "f58":"$name",
+                "f60":800,
+                "f169":31,
+                "f170":388
+              }
+            }
+        """.trimIndent()
+
+        private val EAST_MONEY_KLINE_BODY = """
+            stockPlugin({
+              "data": {
+                "klines": [
+                  "2026-06-05,8.00,8.20,8.30,7.90,1000,8000000,0",
+                  "2026-06-06,8.20,8.30,8.40,8.10,1200,9960000,0"
+                ]
+              }
+            })
+        """.trimIndent()
+
+        private val EAST_MONEY_INTRADAY_BODY = """
+            {
+              "data": {
+                "trends": [
+                  "2026-06-08 09:15,40.00,0,0,100,400000,40.00",
+                  "2026-06-08 09:30,8.31,0,0,300,249300,8.31",
+                  "2026-06-08 10:00,8.35,0,0,400,334000,8.34"
+                ]
+              }
+            }
+        """.trimIndent()
+
+        private val EAST_MONEY_DETAILS_BODY = """
+            {
+              "data": {
+                "details": [
+                  "09:15:04,8.31,1,0,4",
+                  "09:30:01,8.30,1,1,1",
+                  "13:11:04,8.21,4,2,2",
+                  "15:00:00,8.24,507,48,1"
+                ]
+              }
+            }
+        """.trimIndent()
+
+        private const val SINA_QUOTE_BODY =
+            "var hq_str_sh600004=\"白云机场,8.25,8.00,8.35,8.45,8.10,8.34,8.35,12000,9980000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2026-06-08,10:30:00,00\";"
+
+        private const val SINA_INTRADAY_BODY = """
+            var t1=([
+              {"m":"09:25:00","v":"78593","p":"8.04","avg_p":"8.04"},
+              {"m":"09:30:00","v":"207807","p":"8.04","avg_p":"8.064"},
+              {"m":"09:31:00","v":"132200","p":"8.03","avg_p":"8.057"}
+            ]);
+        """
+
+        private val TONGHUASHUN_STOCK_NEWS_BODY = """
+            {
+              "code": "200",
+              "data": {
+                "list": [
+                  {
+                    "title": "白云机场口岸客流攀升",
+                    "digest": "广州往返阿斯塔纳直飞航线开通。",
+                    "url": "https://news.10jqka.com.cn/20260603/c677273001.shtml",
+                    "ctime": "1780480920",
+                    "source": ""
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        private val SINA_STOCK_NEWS_HTML = """
+            <html><body>
+              &nbsp;&nbsp;&nbsp;&nbsp;2026-06-02&nbsp;19:31&nbsp;&nbsp;
+              <a target='_blank' href='https://finance.sina.com.cn/stock/relnews/cn/2026-06-02/doc-inhzzqck3066714.shtml'>白云机场国际3号货站即将投运</a> <br>
+              &nbsp;&nbsp;&nbsp;&nbsp;2026-05-29&nbsp;14:02&nbsp;&nbsp;
+              <a target='_blank' href='https://finance.sina.com.cn/jjxw/2026-05-29/doc-inhzpwvs0880876.shtml'>白云机场：T3航站楼招商进度符合预期</a> <br>
+            </body></html>
+        """.trimIndent()
+
+        private val SINA_FEED_NEWS_BODY = """
+            {
+              "result": {
+                "data": {
+                  "feed": {
+                    "list": [
+                      {
+                        "rich_text": "国内期货夜盘收盘多数上涨。",
+                        "create_time": "2026-06-08 03:31:14",
+                        "docurl": "https://finance.sina.cn/7x24/2026-06-08/detail-test.d.html"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        private val XUEQIU_HOT_NEWS_BODY = """
+            {
+              "list": [
+                {
+                  "description": "市场热点讨论升温",
+                  "target": "https://xueqiu.com/status/123",
+                  "created_at": 1780860674000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        private const val XUEQIU_WAF_BODY = "<textarea id=\"renderData\">WAF</textarea>"
     }
 }

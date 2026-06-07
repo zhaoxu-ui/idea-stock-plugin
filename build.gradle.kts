@@ -1,4 +1,5 @@
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform
+import org.gradle.jvm.tasks.Jar
 
 plugins {
     id("java")
@@ -48,10 +49,11 @@ intellijPlatform {
         name = "Stock Quote Viewer"
         version = "1.0.0"
         vendor {
-            name = "StockPlugin"
+            name = "魏少杰"
         }
         description = """
             A plugin for viewing stock quotes inside IntelliJ IDEA.
+            <p>Author: 魏少杰</p>
             <ul>
                 <li>Manage a watchlist of favorite stocks</li>
                 <li>View real-time prices and change percentages</li>
@@ -66,4 +68,8 @@ intellijPlatform {
     }
 
     buildSearchableOptions = false
+}
+
+tasks.named<Jar>("composedJar") {
+    from(sourceSets.main.get().output.resourcesDir)
 }
