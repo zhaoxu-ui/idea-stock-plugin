@@ -3,20 +3,18 @@ package com.stockplugin.data
 import io.ktor.http.encodeURLParameter
 import kotlinx.serialization.json.*
 import java.net.URI
+import java.net.InetSocketAddress
+import java.net.ProxySelector
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.time.Duration
 import java.time.format.DateTimeFormatter
 
 class HttpStockDataProvider : StockDataProvider {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-
-    private val client = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(5))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build()
+    private var cachedClientSettings: HttpTransportSettings? = null
+    private var cachedClient: HttpClient? = null
 
     // ---- secid 计算 ----
     // 东财搜索返回的 QuoteID 可直接作为 secid，例如 1.000001、0.399006、90.BK1663。
@@ -333,11 +331,13 @@ class HttpStockDataProvider : StockDataProvider {
 
     // ---- 辅助扩展 ----
     private suspend fun getBody(urls: List<String>, symbol: String): String {
+        val transportSettings = currentTransportSettings()
+        val client = clientFor(transportSettings)
         var lastError: Exception? = null
         urls.forEach { url ->
             try {
                 val request = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(transportSettings.requestTimeout)
                     .header("User-Agent", "curl/8.7.1")
                     .GET()
                     .build()
@@ -354,6 +354,27 @@ class HttpStockDataProvider : StockDataProvider {
             }
         }
         throw RuntimeException("接口无响应或响应不完整: $symbol", lastError)
+    }
+
+    private fun currentTransportSettings(): HttpTransportSettings {
+        return HttpTransportSettings.currentOrDefault()
+    }
+
+    private fun clientFor(settings: HttpTransportSettings): HttpClient {
+        val cached = cachedClient
+        if (cached != null && cachedClientSettings == settings) return cached
+
+        val builder = HttpClient.newBuilder()
+            .connectTimeout(settings.connectTimeout)
+            .followRedirects(HttpClient.Redirect.NORMAL)
+        if (settings.proxyHost != null && settings.proxyPort != null) {
+            builder.proxy(ProxySelector.of(InetSocketAddress(settings.proxyHost, settings.proxyPort)))
+        }
+
+        return builder.build().also {
+            cachedClientSettings = settings
+            cachedClient = it
+        }
     }
 
     private fun parseJsonObject(body: String): JsonObject {
