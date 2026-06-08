@@ -5,6 +5,7 @@
         <toolWindow id="Stock Quotes"
                     secondary="true"
                     anchor="right"
+                    icon="/icons/stockToolWindow.png"
                     factoryClass="com.stockplugin.ui.StockToolWindowFactory"/>
 
         <applicationService serviceImplementation="com.stockplugin.service.WatchlistService"/>
