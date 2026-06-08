@@ -17,12 +17,27 @@ internal object NewsParsers {
     private val timeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
     fun parseTonghuashunNews(body: String, limit: Int): List<NewsItem> {
+        return parseTonghuashunNews(body, limit) { _, _, _ -> true }
+    }
+
+    fun parseTonghuashunStockNews(body: String, stockCode: String, stockName: String, limit: Int): List<NewsItem> {
+        return parseTonghuashunNews(body, limit) { obj, title, summary ->
+            matchesStock(obj, title, summary, stockCode, stockName)
+        }
+    }
+
+    private fun parseTonghuashunNews(
+        body: String,
+        limit: Int,
+        include: (JsonObject, title: String, summary: String) -> Boolean
+    ): List<NewsItem> {
         val root = parseJsonObjectOrNull(body) ?: return emptyList()
         val list = root["data"]?.jsonObject?.get("list")?.jsonArray ?: return emptyList()
-        return list.take(limit).mapNotNull { elem ->
+        return list.asSequence().mapNotNull { elem ->
             val obj = elem.jsonObject
             val title = obj.string("title")?.cleanText() ?: return@mapNotNull null
             val summary = (obj.string("digest") ?: obj.string("short") ?: "").cleanText()
+            if (!include(obj, title, summary)) return@mapNotNull null
             val url = obj.string("url") ?: obj.string("shareUrl") ?: ""
             NewsItem(
                 title = title,
@@ -31,7 +46,7 @@ internal object NewsParsers {
                 source = "同花顺",
                 time = formatEpochSeconds(obj.string("ctime")?.toLongOrNull())
             )
-        }
+        }.take(limit).toList()
     }
 
     fun parseSinaFeedNews(body: String, limit: Int): List<NewsItem> {
@@ -127,6 +142,29 @@ internal object NewsParsers {
         return runCatching {
             json.parseToJsonElement(ext).jsonObject.string("docurl")
         }.getOrNull()
+    }
+
+    private fun matchesStock(obj: JsonObject, title: String, summary: String, stockCode: String, stockName: String): Boolean {
+        val code = stockCode.trim()
+        val name = stockName.trim()
+        val text = "$title $summary"
+        if (code.isNotBlank() && text.contains(code)) return true
+        if (name.length >= 2 && text.contains(name)) return true
+
+        val stockArrays = listOfNotNull(obj["stock"] as? JsonArray, obj["stocks"] as? JsonArray)
+        return stockArrays.any { array ->
+            array.any { elem ->
+                runCatching {
+                    val stock = elem.jsonObject
+                    val itemCode = stock.string("stockCode")
+                        ?: stock.string("code")
+                        ?: stock.string("symbol")
+                    val itemName = stock.string("name")
+                    (code.isNotBlank() && itemCode == code) ||
+                            (name.isNotBlank() && itemName == name)
+                }.getOrDefault(false)
+            }
+        }
     }
 
     private fun JsonObject.string(key: String): String? {

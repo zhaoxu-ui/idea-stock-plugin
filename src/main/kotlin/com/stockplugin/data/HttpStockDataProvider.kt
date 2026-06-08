@@ -136,7 +136,7 @@ class HttpStockDataProvider internal constructor(
         return collectNews(
             safeLimit,
             listOf(
-                { remaining -> getTonghuashunStockNews(normalized, remaining) },
+                { remaining -> getTonghuashunStockNews(normalized, name, remaining) },
                 { remaining -> getSinaStockNews(normalized, remaining) },
                 { remaining -> getXueqiuSearchNews(normalized, name, remaining) }
             )
@@ -249,10 +249,10 @@ class HttpStockDataProvider internal constructor(
         }
     }
 
-    private suspend fun getTonghuashunStockNews(symbol: String, limit: Int): List<NewsItem> {
+    private suspend fun getTonghuashunStockNews(symbol: String, name: String, limit: Int): List<NewsItem> {
         val stockCode = pureAStockCode(symbol) ?: return emptyList()
         val url = "https://news.10jqka.com.cn/tapp/news/push/stock/?stockcode=$stockCode&page=1&tag="
-        return NewsParsers.parseTonghuashunNews(bodyClient.getBody(listOf(url), symbol), limit)
+        return NewsParsers.parseTonghuashunStockNews(bodyClient.getBody(listOf(url), symbol), stockCode, name, limit)
     }
 
     private suspend fun getTonghuashunMarketNews(limit: Int): List<NewsItem> {

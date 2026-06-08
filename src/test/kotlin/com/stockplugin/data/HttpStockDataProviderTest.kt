@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import java.time.LocalDateTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HttpStockDataProviderTest {
@@ -225,6 +226,43 @@ class HttpStockDataProviderTest {
     }
 
     @Test
+    fun `filters unrelated Tonghuashun stock push news from stock news`() = runBlocking {
+        val mixedProvider = HttpStockDataProvider(
+            bodyClient = FixtureBodyClient(
+                mapOf(
+                    "news.10jqka.com.cn/tapp/news/push/stock" to TONGHUASHUN_MIXED_STOCK_NEWS_BODY,
+                    "vCB_AllNewsStock" to SINA_STOCK_NEWS_HTML
+                )
+            )
+        )
+
+        val news = mixedProvider.getStockNews("600004", "白云机场", 5)
+
+        assertTrue(news.isNotEmpty())
+        assertTrue(news.all { it.title.contains("白云机场") || it.summary.contains("白云机场") })
+        assertFalse(news.any { it.title.contains("盈康生命") })
+    }
+
+    @Test
+    fun `falls back to Sina stock page when Tonghuashun stock push is unrelated`() = runBlocking {
+        val fallbackProvider = HttpStockDataProvider(
+            bodyClient = FixtureBodyClient(
+                mapOf(
+                    "news.10jqka.com.cn/tapp/news/push/stock" to TONGHUASHUN_UNRELATED_STOCK_NEWS_BODY,
+                    "vCB_AllNewsStock" to SINA_STOCK_NEWS_HTML
+                )
+            )
+        )
+
+        val news = fallbackProvider.getStockNews("600004", "白云机场", 5)
+
+        assertTrue(news.isNotEmpty())
+        assertEquals("新浪财经", news.first().source)
+        assertEquals("白云机场国际3号货站即将投运", news.first().title)
+        assertFalse(news.any { it.title.contains("盈康生命") })
+    }
+
+    @Test
     fun `falls back to Sina stock news when Tonghuashun stock news fails`() = runBlocking {
         val fallbackProvider = HttpStockDataProvider(
             bodyClient = FixtureBodyClient(
@@ -361,6 +399,47 @@ class HttpStockDataProviderTest {
                     "url": "https://news.10jqka.com.cn/20260603/c677273001.shtml",
                     "ctime": "1780480920",
                     "source": ""
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        private val TONGHUASHUN_MIXED_STOCK_NEWS_BODY = """
+            {
+              "code": "200",
+              "data": {
+                "list": [
+                  {
+                    "title": "盈康生命与华为云签署合作框架协议",
+                    "digest": "双方将在智慧医疗领域展开合作。",
+                    "url": "https://news.10jqka.com.cn/20260607/c677273836.shtml",
+                    "ctime": "1780842117",
+                    "stock": [{"name": "盈康生命", "stockCode": "300143"}]
+                  },
+                  {
+                    "title": "白云机场口岸客流继续攀升",
+                    "digest": "白云机场国际航线恢复带动客流增长。",
+                    "url": "https://news.10jqka.com.cn/20260603/c677273001.shtml",
+                    "ctime": "1780480920",
+                    "stock": [{"name": "白云机场", "stockCode": "600004"}]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        private val TONGHUASHUN_UNRELATED_STOCK_NEWS_BODY = """
+            {
+              "code": "200",
+              "data": {
+                "list": [
+                  {
+                    "title": "盈康生命与华为云签署合作框架协议",
+                    "digest": "双方将在智慧医疗领域展开合作。",
+                    "url": "https://news.10jqka.com.cn/20260607/c677273836.shtml",
+                    "ctime": "1780842117",
+                    "stock": [{"name": "盈康生命", "stockCode": "300143"}]
                   }
                 ]
               }
