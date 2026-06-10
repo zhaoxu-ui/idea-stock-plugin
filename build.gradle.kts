@@ -12,10 +12,18 @@ plugins {
 val localIdePath = providers.gradleProperty("ideaLocalPath")
     .orElse(providers.environmentVariable("IDEA_LOCAL_PATH"))
     .orElse("/Applications/IntelliJ IDEA.app")
-    .get()
+val intellijPlatformType = providers.gradleProperty("intellijPlatformType")
+    .orElse("IU")
+val intellijPlatformVersion = providers.gradleProperty("intellijPlatformVersion")
+val pluginVersion = providers.gradleProperty("pluginVersion")
+    .orElse("1.0.0")
+val ideaSinceBuild = providers.gradleProperty("ideaSinceBuild")
+    .orElse("242")
+val ideaUntilBuild = providers.gradleProperty("ideaUntilBuild")
+    .orElse("253.*")
 
 group = "com.stockplugin"
-version = "1.0.0"
+version = pluginVersion.get()
 
 repositories {
     mavenCentral()
@@ -33,7 +41,16 @@ kotlin {
 
 dependencies {
     intellijPlatform {
-        local(localIdePath)
+        intellijPlatformVersion.orNull
+            ?.takeIf { it.isNotBlank() }
+            ?.let { platformVersion ->
+                when (intellijPlatformType.get().uppercase()) {
+                    "IC", "COMMUNITY" -> intellijIdeaCommunity(platformVersion)
+                    "IU", "ULTIMATE" -> intellijIdeaUltimate(platformVersion)
+                    else -> create(intellijPlatformType, platformVersion)
+                }
+            }
+            ?: local(localIdePath)
         testFramework(Platform)
     }
 
@@ -52,7 +69,7 @@ intellijPlatform {
     pluginConfiguration {
         id = "com.stockplugin.idea-stock"
         name = "Stock Quote Viewer"
-        version = "1.0.0"
+        version = pluginVersion.get()
         vendor {
             name = "魏少杰"
         }
@@ -68,8 +85,8 @@ intellijPlatform {
             </ul>
         """.trimIndent()
         ideaVersion {
-            sinceBuild = "242"
-            untilBuild = "253.*"
+            sinceBuild = ideaSinceBuild.get()
+            untilBuild = ideaUntilBuild.get()
         }
     }
 
