@@ -1,6 +1,7 @@
 package com.stockplugin.chart
 
 import com.stockplugin.data.IntradayPoint
+import com.stockplugin.data.KLinePoint
 import com.stockplugin.data.TradeDetail
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -128,5 +129,56 @@ class EChartsHtmlBuilderTest {
 
         assertContains(html, "warningBar")
         assertContains(html, "分时加载失败：接口超时")
+    }
+
+    @Test
+    fun `chart html escapes script and table data from market sources`() {
+        val injectedScript = "</script><script>window.pwned=1</script>"
+        val injectedHtml = "<img src=x onerror=alert(1)>"
+        val html = EChartsHtmlBuilder.buildChartHtml(
+            symbol = "600004",
+            name = injectedScript,
+            intraday = listOf(IntradayPoint("09:30", 8.21, 120L)),
+            klineDay = emptyList(),
+            klineWeek = emptyList(),
+            klineMonth = emptyList(),
+            auctionDetails = listOf(TradeDetail(injectedScript, 8.21, 3L, 2463.0, injectedHtml)),
+            tradeDetails = listOf(TradeDetail(injectedScript, 8.21, 3L, 2463.0, injectedHtml)),
+            previousClose = 8.40,
+            redUpGreenDown = true,
+            warnings = listOf(injectedScript)
+        )
+
+        assertFalse(html.contains(injectedScript))
+        assertFalse(html.contains(injectedHtml))
+        assertContains(html, "escapeHtml(row.time)")
+        assertContains(html, "escapeHtml(row.side)")
+    }
+
+    @Test
+    fun `kline chart renders moving average overlays`() {
+        val html = EChartsHtmlBuilder.buildChartHtml(
+            symbol = "600004",
+            name = "白云机场",
+            intraday = emptyList(),
+            klineDay = listOf(
+                KLinePoint("2026-06-01", 1.0, 1.0, 0.9, 1.1, 100),
+                KLinePoint("2026-06-02", 2.0, 2.0, 1.9, 2.1, 100),
+                KLinePoint("2026-06-03", 3.0, 3.0, 2.9, 3.1, 100),
+                KLinePoint("2026-06-04", 4.0, 4.0, 3.9, 4.1, 100),
+                KLinePoint("2026-06-05", 5.0, 5.0, 4.9, 5.1, 100)
+            ),
+            klineWeek = emptyList(),
+            klineMonth = emptyList(),
+            auctionDetails = emptyList(),
+            tradeDetails = emptyList(),
+            previousClose = 8.40,
+            redUpGreenDown = true
+        )
+
+        assertContains(html, "var maDay5")
+        assertContains(html, "MA5")
+        assertContains(html, "{ name: 'MA5'")
+        assertContains(html, "[null,null,null,null,3.0]")
     }
 }

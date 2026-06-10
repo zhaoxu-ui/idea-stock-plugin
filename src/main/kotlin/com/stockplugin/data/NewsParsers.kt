@@ -9,12 +9,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 internal object NewsParsers {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val timeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+    private val marketZone = ZoneId.of("Asia/Shanghai")
 
     fun parseTonghuashunNews(body: String, limit: Int): List<NewsItem> {
         return parseTonghuashunNews(body, limit) { _, _, _ -> true }
@@ -34,8 +37,11 @@ internal object NewsParsers {
         val root = parseJsonObjectOrNull(body) ?: return emptyList()
         val list = root["data"]?.jsonObject?.get("list")?.jsonArray ?: return emptyList()
         return list.asSequence().mapNotNull { elem ->
-            val obj = elem.jsonObject
-            val title = obj.string("title")?.cleanText() ?: return@mapNotNull null
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val title = obj.string("title")
+                ?.cleanText()
+                ?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
             val summary = (obj.string("digest") ?: obj.string("short") ?: "").cleanText()
             if (!include(obj, title, summary)) return@mapNotNull null
             val url = obj.string("url") ?: obj.string("shareUrl") ?: ""
@@ -55,9 +61,12 @@ internal object NewsParsers {
             ?.get("data")?.jsonObject
             ?.get("feed")?.jsonObject
             ?.get("list")?.jsonArray ?: return emptyList()
-        return list.take(limit).mapNotNull { elem ->
-            val obj = elem.jsonObject
-            val title = obj.string("rich_text")?.cleanText() ?: return@mapNotNull null
+        return list.asSequence().mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val title = obj.string("rich_text")
+                ?.cleanText()
+                ?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
             NewsItem(
                 title = title,
                 summary = "",
@@ -65,7 +74,7 @@ internal object NewsParsers {
                 source = "新浪财经",
                 time = obj.string("create_time") ?: obj.string("update_time") ?: ""
             )
-        }
+        }.take(limit).toList()
     }
 
     fun parseSinaStockNewsHtml(body: String, limit: Int): List<NewsItem> {
@@ -99,13 +108,14 @@ internal object NewsParsers {
                 root["data"]!!.jsonObject["list"]!!.jsonArray
             else -> return emptyList()
         }
-        return list.take(limit).mapNotNull { elem ->
-            val obj = elem.jsonObject
+        return list.asSequence().mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
             val title = (obj.string("title")
                 ?: obj.string("description")
                 ?: obj.string("text")
                 ?: obj.string("rawTitle"))
                 ?.cleanText()
+                ?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
             NewsItem(
                 title = title,
@@ -114,13 +124,19 @@ internal object NewsParsers {
                 source = "雪球",
                 time = formatEpochMillis(obj.string("created_at")?.toLongOrNull())
             )
-        }
+        }.take(limit).toList()
     }
 
     fun dedupe(items: List<NewsItem>): List<NewsItem> {
-        return items.distinctBy { item ->
-            item.url.ifBlank { item.title }.lowercase()
-        }
+        return items.distinctBy(::dedupeKey)
+    }
+
+    fun dedupeKey(item: NewsItem): String {
+        return item.url.ifBlank { item.title }.lowercase()
+    }
+
+    fun sortNewestFirst(items: List<NewsItem>): List<NewsItem> {
+        return items.sortedByDescending { epochMillisOrNull(it.time) ?: Long.MIN_VALUE }
     }
 
     private fun parseJsonObjectOrNull(body: String): JsonObject? {
@@ -168,7 +184,7 @@ internal object NewsParsers {
     }
 
     private fun JsonObject.string(key: String): String? {
-        return this[key]?.jsonPrimitive?.contentOrNull
+        return runCatching { this[key]?.jsonPrimitive?.contentOrNull }.getOrNull()
     }
 
     private fun String.cleanText(): String {
@@ -186,14 +202,30 @@ internal object NewsParsers {
     private fun formatEpochSeconds(value: Long?): String {
         if (value == null || value <= 0) return ""
         return Instant.ofEpochSecond(value)
-            .atZone(ZoneId.systemDefault())
+            .atZone(marketZone)
             .format(timeFormatter)
     }
 
     private fun formatEpochMillis(value: Long?): String {
         if (value == null || value <= 0) return ""
         return Instant.ofEpochMilli(value)
-            .atZone(ZoneId.systemDefault())
+            .atZone(marketZone)
             .format(timeFormatter)
+    }
+
+    private fun epochMillisOrNull(value: String): Long? {
+        val time = value.trim()
+        if (time.isBlank()) return null
+        return runCatching {
+            LocalDateTime.parse(time, timeFormatter)
+                .atZone(marketZone)
+                .toInstant()
+                .toEpochMilli()
+        }.getOrNull() ?: runCatching {
+            LocalDate.parse(time, DateTimeFormatter.ISO_LOCAL_DATE)
+                .atStartOfDay(marketZone)
+                .toInstant()
+                .toEpochMilli()
+        }.getOrNull()
     }
 }

@@ -65,7 +65,9 @@ class StockDetailPanel : JPanel(BorderLayout()) {
     fun updateQuote(quote: StockQuote?) {
         if (quote == null) {
             priceLabel.text = "--"
+            priceLabel.foreground = Color.GRAY
             changeLabel.text = "--"
+            changeLabel.foreground = Color.GRAY
             fields.values.forEach { it.text = "--" }
             return
         }

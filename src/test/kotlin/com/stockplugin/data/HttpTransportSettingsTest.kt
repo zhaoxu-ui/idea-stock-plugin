@@ -45,4 +45,15 @@ class HttpTransportSettingsTest {
         assertNull(HttpTransportSettings.from(missingHost).proxyHost)
         assertNull(HttpTransportSettings.from(missingPort).proxyHost)
     }
+
+    @Test
+    fun `ignores proxy ports outside valid tcp range`() {
+        val tooHigh = StockSettingsService.State(proxyHost = "127.0.0.1", proxyPort = 70_000)
+        val negative = StockSettingsService.State(proxyHost = "127.0.0.1", proxyPort = -1)
+
+        assertNull(HttpTransportSettings.from(tooHigh).proxyHost)
+        assertNull(HttpTransportSettings.from(tooHigh).proxyPort)
+        assertNull(HttpTransportSettings.from(negative).proxyHost)
+        assertNull(HttpTransportSettings.from(negative).proxyPort)
+    }
 }

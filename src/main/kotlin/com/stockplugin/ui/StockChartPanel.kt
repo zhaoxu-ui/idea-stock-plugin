@@ -12,9 +12,11 @@ import com.stockplugin.service.StockSettingsService
 import kotlinx.coroutines.*
 import java.awt.BorderLayout
 import java.awt.CardLayout
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.BorderFactory
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.SwingUtilities
 
 class StockChartPanel : JPanel(BorderLayout()) {
     private val logger = Logger.getInstance(StockChartPanel::class.java)
@@ -29,10 +31,14 @@ class StockChartPanel : JPanel(BorderLayout()) {
         foreground = JBColor.GRAY
     }
 
-    private var currentSymbol: String? = null
-    private var hadError = false
+    @Volatile private var currentSymbol: String? = null
+    @Volatile private var hadError = false
+    @Volatile private var hadPartialLoad = false
+    @Volatile private var disposed = false
+    @Volatile private var realtimeFingerprint: StockRealtimeUpdateFingerprint? = null
     private var loadJob: Job? = null
     private var realtimeJob: Job? = null
+    private val requestSequence = AtomicLong(0)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
@@ -51,54 +57,58 @@ class StockChartPanel : JPanel(BorderLayout()) {
     }
 
     fun loadCharts(symbol: String, name: String, previousClose: Double = 0.0, forceRefresh: Boolean = false) {
-        if (!StockChartPanelLoadPolicy.shouldLoad(currentSymbol, symbol, hadError, forceRefresh)) return
-        if (loadJob?.isActive == true) return
+        if (disposed) return
+        if (!StockChartPanelLoadPolicy.shouldLoad(currentSymbol, symbol, hadError, hadPartialLoad, forceRefresh)) return
+        val requestId = requestSequence.incrementAndGet()
+        loadJob?.cancel()
+        realtimeJob?.cancel()
+        realtimeFingerprint = null
         currentSymbol = symbol
         hadError = false
-        cardLayout.show(container, "loading")
+        hadPartialLoad = false
+        runOnEdt { cardLayout.show(container, "loading") }
 
         loadJob = scope.launch {
             try {
                 val service = StockQuoteService.getInstance()
-                val snapshot = StockChartDataSnapshot.fromResults(
-                    intraday = service.getIntraday(symbol),
-                    dayK = service.getKLine(symbol, KLinePeriod.DAY),
-                    weekK = service.getKLine(symbol, KLinePeriod.WEEK),
-                    monthK = service.getKLine(symbol, KLinePeriod.MONTH),
-                    auctionDetails = service.getAuctionDetails(symbol),
-                    tradeDetails = service.getTradeDetails(symbol, 60)
-                )
-                val resolvedPreviousClose = resolvePreviousClose(symbol, previousClose)
-
                 val settings = StockSettingsService.getInstance()
-                val html = EChartsHtmlBuilder.buildChartHtml(
+                val snapshot = coroutineScope {
+                    val intraday = async { service.getIntraday(symbol) }
+                    val dayK = async { service.getKLine(symbol, KLinePeriod.DAY) }
+                    val weekK = async { service.getKLine(symbol, KLinePeriod.WEEK) }
+                    val monthK = async { service.getKLine(symbol, KLinePeriod.MONTH) }
+                    val auctionDetails = async { service.getAuctionDetails(symbol) }
+                    val tradeDetails = async { service.getTradeDetails(symbol, 60) }
+                    StockChartDataSnapshot.fromResults(
+                        intraday = intraday.await(),
+                        dayK = dayK.await(),
+                        weekK = weekK.await(),
+                        monthK = monthK.await(),
+                        auctionDetails = auctionDetails.await(),
+                        tradeDetails = tradeDetails.await()
+                    )
+                }
+                applyChartSnapshot(
+                    requestId,
                     symbol,
                     name,
-                    snapshot.intraday,
-                    snapshot.dayK,
-                    snapshot.weekK,
-                    snapshot.monthK,
-                    snapshot.auctionDetails,
-                    snapshot.tradeDetails,
-                    resolvedPreviousClose,
-                    settings.redUpGreenDown,
-                    warnings = snapshot.warnings
+                    snapshot,
+                    resolvePreviousClose(symbol, previousClose),
+                    settings.redUpGreenDown
                 )
-
-                ApplicationManager.getApplication().invokeLater {
-                    try {
-                        browser?.loadHTML(html)
-                        if (browser != null) cardLayout.show(container, "browser")
-                        else cardLayout.show(container, "error")
-                    } catch (_: Exception) {
-                        hadError = true
-                        errorLabel.text = "图表渲染失败"
-                        cardLayout.show(container, "error")
-                    }
-                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                hadError = true
                 ApplicationManager.getApplication().invokeLater {
+                    if (!StockAsyncRequestPolicy.shouldApply(
+                            requestId,
+                            requestSequence.get(),
+                            currentSymbol,
+                            symbol,
+                            disposed
+                        )
+                    ) return@invokeLater
+                    hadError = true
                     errorLabel.text = "图表加载失败：${e.message}"
                     cardLayout.show(container, "error")
                 }
@@ -106,28 +116,119 @@ class StockChartPanel : JPanel(BorderLayout()) {
         }
     }
 
+    private fun applyChartSnapshot(
+        requestId: Long,
+        symbol: String,
+        name: String,
+        snapshot: StockChartDataSnapshot,
+        resolvedPreviousClose: Double,
+        redUpGreenDown: Boolean
+    ) {
+        if (!StockAsyncRequestPolicy.shouldApply(
+                requestId,
+                requestSequence.get(),
+                currentSymbol,
+                symbol,
+                disposed
+            )
+        ) return
+
+        val html = EChartsHtmlBuilder.buildChartHtml(
+            symbol,
+            name,
+            snapshot.intraday,
+            snapshot.dayK,
+            snapshot.weekK,
+            snapshot.monthK,
+            snapshot.auctionDetails,
+            snapshot.tradeDetails,
+            resolvedPreviousClose,
+            redUpGreenDown,
+            warnings = snapshot.warnings
+        )
+        val nextRealtimeFingerprint = StockRealtimeUpdateFingerprint.from(
+            snapshot.intraday,
+            snapshot.tradeDetails,
+            resolvedPreviousClose
+        )
+
+        ApplicationManager.getApplication().invokeLater {
+            if (!StockAsyncRequestPolicy.shouldApply(
+                    requestId,
+                    requestSequence.get(),
+                    currentSymbol,
+                    symbol,
+                    disposed
+                )
+            ) return@invokeLater
+            try {
+                browser?.loadHTML(html)
+                hadPartialLoad = snapshot.warnings.isNotEmpty()
+                realtimeFingerprint = nextRealtimeFingerprint
+                if (browser != null) cardLayout.show(container, "browser")
+                else cardLayout.show(container, "error")
+            } catch (_: Exception) {
+                hadError = true
+                hadPartialLoad = false
+                errorLabel.text = "图表渲染失败"
+                cardLayout.show(container, "error")
+            }
+        }
+    }
+
     fun refreshRealtime(symbol: String, name: String, previousClose: Double = 0.0) {
-        if (browser == null || currentSymbol != symbol || hadError) {
-            loadCharts(symbol, name, previousClose)
+        if (disposed) return
+        if (StockChartRealtimeRefreshPolicy.shouldSkipRealtime(browserAvailable = browser != null)) return
+        if (StockChartRealtimeRefreshPolicy.shouldLoadFullChart(
+                currentSymbol = currentSymbol,
+                requestedSymbol = symbol,
+                hadError = hadError
+            )
+        ) {
+            loadCharts(symbol, name, previousClose, forceRefresh = currentSymbol == symbol)
             return
         }
         if (loadJob?.isActive == true || realtimeJob?.isActive == true) return
+        val requestId = requestSequence.get()
 
         realtimeJob = scope.launch {
             try {
                 val service = StockQuoteService.getInstance()
-                val intraday = service.getIntraday(symbol).getOrDefault(emptyList())
-                val tradeDetails = service.getTradeDetails(symbol, 60).getOrDefault(emptyList())
-                val resolvedPreviousClose = resolvePreviousClose(symbol, previousClose)
+                val (intradayResult, tradeDetailsResult, resolvedPreviousClose) = coroutineScope {
+                    val intraday = async { service.getIntraday(symbol) }
+                    val tradeDetails = async { service.getTradeDetails(symbol, 60) }
+                    val resolvedPreviousClose = async { resolvePreviousClose(symbol, previousClose) }
+                    Triple(intraday.await(), tradeDetails.await(), resolvedPreviousClose.await())
+                }
+                if (!StockRealtimeUpdateResultPolicy.shouldBuildScript(intradayResult, tradeDetailsResult)) {
+                    intradayResult.exceptionOrNull()?.let { logger.warn("Realtime intraday data failed for $symbol", it) }
+                    tradeDetailsResult.exceptionOrNull()?.let { logger.warn("Realtime trade details failed for $symbol", it) }
+                    return@launch
+                }
+                val intraday = intradayResult.getOrThrow()
+                val tradeDetails = tradeDetailsResult.getOrThrow()
+                val nextFingerprint = StockRealtimeUpdateFingerprint.from(intraday, tradeDetails, resolvedPreviousClose)
+                if (!StockRealtimeUpdatePolicy.shouldUpdate(realtimeFingerprint, nextFingerprint)) return@launch
                 val script = EChartsHtmlBuilder.buildRealtimeUpdateScript(intraday, tradeDetails, resolvedPreviousClose)
 
                 ApplicationManager.getApplication().invokeLater {
+                    if (!StockAsyncRequestPolicy.shouldApply(
+                            requestId,
+                            requestSequence.get(),
+                            currentSymbol,
+                            symbol,
+                            disposed
+                        )
+                    ) return@invokeLater
                     try {
                         browser?.cefBrowser?.executeJavaScript(script, "about:blank", 0)
+                        realtimeFingerprint = nextFingerprint
                     } catch (e: Exception) {
                         logger.warn("Realtime chart update failed for $symbol", e)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger.warn("Realtime chart data failed for $symbol", e)
             }
@@ -140,16 +241,31 @@ class StockChartPanel : JPanel(BorderLayout()) {
     }
 
     fun clearChart() {
+        requestSequence.incrementAndGet()
         currentSymbol = null
         hadError = false
+        hadPartialLoad = false
+        realtimeFingerprint = null
         loadJob?.cancel()
         realtimeJob?.cancel()
-        browser?.loadHTML("<html><body style='background:#2b2b2b;color:#bbb;display:flex;align-items:center;justify-content:center;height:100%'><div>选择一只股票查看图表</div></body></html>")
+        runOnEdt {
+            browser?.loadHTML("<html><body style='background:#2b2b2b;color:#bbb;display:flex;align-items:center;justify-content:center;height:100%'><div>选择一只股票查看图表</div></body></html>")
+        }
     }
 
     fun dispose() {
+        disposed = true
+        requestSequence.incrementAndGet()
         scope.cancel()
-        browser?.dispose()
+        runOnEdt { browser?.dispose() }
+    }
+
+    private fun runOnEdt(action: () -> Unit) {
+        if (SwingUtilities.isEventDispatchThread()) {
+            action()
+        } else {
+            ApplicationManager.getApplication().invokeLater(action)
+        }
     }
 }
 
@@ -158,9 +274,74 @@ internal object StockChartPanelLoadPolicy {
         currentSymbol: String?,
         nextSymbol: String,
         hadError: Boolean,
+        hadPartialLoad: Boolean,
         forceRefresh: Boolean
     ): Boolean {
-        return forceRefresh || hadError || currentSymbol != nextSymbol
+        return forceRefresh || hadError || hadPartialLoad || currentSymbol != nextSymbol
+    }
+}
+
+internal object StockChartRealtimeRefreshPolicy {
+    fun shouldSkipRealtime(browserAvailable: Boolean): Boolean {
+        return !browserAvailable
+    }
+
+    fun shouldLoadFullChart(
+        currentSymbol: String?,
+        requestedSymbol: String,
+        hadError: Boolean
+    ): Boolean {
+        return currentSymbol != requestedSymbol || hadError
+    }
+}
+
+internal object StockAsyncRequestPolicy {
+    fun shouldApply(
+        requestId: Long,
+        latestRequestId: Long,
+        currentSymbol: String?,
+        requestedSymbol: String,
+        disposed: Boolean = false
+    ): Boolean {
+        return !disposed && requestId == latestRequestId && currentSymbol == requestedSymbol
+    }
+}
+
+internal data class StockRealtimeUpdateFingerprint(
+    val intraday: List<IntradayPoint>,
+    val tradeDetails: List<TradeDetail>,
+    val previousClose: Double
+) {
+    companion object {
+        fun from(
+            intraday: List<IntradayPoint>,
+            tradeDetails: List<TradeDetail>,
+            previousClose: Double
+        ): StockRealtimeUpdateFingerprint {
+            return StockRealtimeUpdateFingerprint(
+                intraday = intraday.toList(),
+                tradeDetails = tradeDetails.toList(),
+                previousClose = previousClose
+            )
+        }
+    }
+}
+
+internal object StockRealtimeUpdatePolicy {
+    fun shouldUpdate(
+        previous: StockRealtimeUpdateFingerprint?,
+        next: StockRealtimeUpdateFingerprint
+    ): Boolean {
+        return previous == null || previous != next
+    }
+}
+
+internal object StockRealtimeUpdateResultPolicy {
+    fun shouldBuildScript(
+        intraday: Result<List<IntradayPoint>>,
+        tradeDetails: Result<List<TradeDetail>>
+    ): Boolean {
+        return intraday.isSuccess && tradeDetails.isSuccess
     }
 }
 

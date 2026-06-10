@@ -6,10 +6,33 @@ object EChartsHtmlBuilder {
 
     private fun formatJsArray(items: List<String>): String = "[" + items.joinToString(",") + "]"
     private fun jsString(value: String): String {
-        return "\"" + value
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", "\\n") + "\""
+        return buildString {
+            append('"')
+            value.forEach { ch ->
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\'' -> append("\\u0027")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    '<' -> append("\\u003C")
+                    '>' -> append("\\u003E")
+                    '&' -> append("\\u0026")
+                    '\u2028' -> append("\\u2028")
+                    '\u2029' -> append("\\u2029")
+                    else -> {
+                        if (ch.code < 0x20) {
+                            append("\\u")
+                            append(ch.code.toString(16).padStart(4, '0'))
+                        } else {
+                            append(ch)
+                        }
+                    }
+                }
+            }
+            append('"')
+        }
     }
 
     private fun jsAttr(value: String): String {
@@ -23,6 +46,26 @@ object EChartsHtmlBuilder {
     private fun continuousIntradayOrOriginal(intraday: List<IntradayPoint>): List<IntradayPoint> {
         val continuous = intraday.filter { EastMoneyParsers.isContinuousIntradayTime(it.time) }
         return continuous.ifEmpty { intraday }
+    }
+
+    private fun formatNullableJsArray(items: List<Double?>): String {
+        return formatJsArray(items.map { it?.toString() ?: "null" })
+    }
+
+    private fun movingAverage(kline: List<KLinePoint>, window: Int): List<Double?> {
+        if (window <= 0) return List(kline.size) { null }
+        var sum = 0.0
+        return kline.mapIndexed { index, point ->
+            sum += point.close
+            if (index >= window) {
+                sum -= kline[index - window].close
+            }
+            if (index >= window - 1) {
+                kotlin.math.round(sum / window * 1000.0) / 1000.0
+            } else {
+                null
+            }
+        }
     }
 
     fun buildRealtimeUpdateScript(
@@ -71,6 +114,15 @@ object EChartsHtmlBuilder {
         val macdDay = MacdCalculator.calculate(klineDay)
         val macdWeek = MacdCalculator.calculate(klineWeek)
         val macdMonth = MacdCalculator.calculate(klineMonth)
+        val maDay5 = movingAverage(klineDay, 5)
+        val maDay10 = movingAverage(klineDay, 10)
+        val maDay20 = movingAverage(klineDay, 20)
+        val maWeek5 = movingAverage(klineWeek, 5)
+        val maWeek10 = movingAverage(klineWeek, 10)
+        val maWeek20 = movingAverage(klineWeek, 20)
+        val maMonth5 = movingAverage(klineMonth, 5)
+        val maMonth10 = movingAverage(klineMonth, 10)
+        val maMonth20 = movingAverage(klineMonth, 20)
         val displayIntraday = continuousIntradayOrOriginal(intraday)
         val intradayMacd = MacdCalculator.calculateIntraday(displayIntraday)
         val signalReport = TechnicalSignalAnalyzer.analyze(klineDay)
@@ -140,6 +192,15 @@ object EChartsHtmlBuilder {
   var macdDay = ${formatJsArray(macdDay.map { """{"time":${jsString(it.time)},"dif":${it.dif},"dea":${it.dea},"macd":${it.macd}}""" })};
   var macdWeek = ${formatJsArray(macdWeek.map { """{"time":${jsString(it.time)},"dif":${it.dif},"dea":${it.dea},"macd":${it.macd}}""" })};
   var macdMonth = ${formatJsArray(macdMonth.map { """{"time":${jsString(it.time)},"dif":${it.dif},"dea":${it.dea},"macd":${it.macd}}""" })};
+  var maDay5 = ${formatNullableJsArray(maDay5)};
+  var maDay10 = ${formatNullableJsArray(maDay10)};
+  var maDay20 = ${formatNullableJsArray(maDay20)};
+  var maWeek5 = ${formatNullableJsArray(maWeek5)};
+  var maWeek10 = ${formatNullableJsArray(maWeek10)};
+  var maWeek20 = ${formatNullableJsArray(maWeek20)};
+  var maMonth5 = ${formatNullableJsArray(maMonth5)};
+  var maMonth10 = ${formatNullableJsArray(maMonth10)};
+  var maMonth20 = ${formatNullableJsArray(maMonth20)};
   var auctionDetails = ${formatJsArray(auctionDetails.map { """{"time":${jsString(it.time)},"price":${it.price},"volume":${it.volume},"amount":${it.amount},"side":${jsString(it.side)}}""" })};
   var tradeDetails = ${formatJsArray(tradeDetails.map { """{"time":${jsString(it.time)},"price":${it.price},"volume":${it.volume},"amount":${it.amount},"side":${jsString(it.side)}}""" })};
   var chartWarnings = ${formatJsArray(warnings.map { jsString(it) })};
@@ -156,9 +217,9 @@ object EChartsHtmlBuilder {
     showChart();
     if (!chart) return;
     if (type === 'intraday') renderIntraday();
-    else if (type === 'day') renderKLine(klineDay, macdDay);
-    else if (type === 'week') renderKLine(klineWeek, macdWeek);
-    else if (type === 'month') renderKLine(klineMonth, macdMonth);
+    else if (type === 'day') renderKLine(klineDay, macdDay, maDay5, maDay10, maDay20);
+    else if (type === 'week') renderKLine(klineWeek, macdWeek, maWeek5, maWeek10, maWeek20);
+    else if (type === 'month') renderKLine(klineMonth, macdMonth, maMonth5, maMonth10, maMonth20);
   }
 
   function renderWarnings() {
@@ -254,14 +315,14 @@ object EChartsHtmlBuilder {
     var point = index >= 0 ? displayIntradayData[index] : null;
     if (!point) return '';
     var colorClass = point.price >= previousClose ? 'buy' : 'sell';
-    var html = '<div>' + point.time + '</div>';
+    var html = '<div>' + escapeHtml(point.time) + '</div>';
     html += '<div>价格：<span class="' + colorClass + '">' + point.price.toFixed(2) + '</span></div>';
     html += '<div>涨跌幅：<span class="' + colorClass + '">' + formatPercentByPrice(point.price) + '</span></div>';
     html += '<div>成交量：' + point.volume + '</div>';
     return html;
   }
 
-  function renderKLine(data, macdData) {
+  function renderKLine(data, macdData, ma5Data, ma10Data, ma20Data) {
     showChart();
     var times = data.map(function(d) { return d.time; });
     var ohlc = data.map(function(d) { return [d.open, d.close, d.low, d.high]; });
@@ -273,7 +334,7 @@ object EChartsHtmlBuilder {
     });
     chart.setOption({
       tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-      legend: { data: ['K线', '成交量', 'DIF', 'DEA', 'MACD'], top: 0 },
+      legend: { data: ['K线', 'MA5', 'MA10', 'MA20', '成交量', 'DIF', 'DEA', 'MACD'], top: 0 },
       grid: [
         { left: 60, right: 20, top: 32, height: '43%' },
         { left: 60, right: 20, top: '60%', height: '13%' },
@@ -289,6 +350,12 @@ object EChartsHtmlBuilder {
       series: [
         { name: 'K线', type: 'candlestick', data: ohlc, xAxisIndex: 0, yAxisIndex: 0,
           itemStyle: { color: upColor, color0: downColor, borderColor: upColor, borderColor0: downColor } },
+        { name: 'MA5', type: 'line', data: ma5Data, xAxisIndex: 0, yAxisIndex: 0, symbol: 'none', smooth: true,
+          lineStyle: { width: 1, color: '#ffca28' } },
+        { name: 'MA10', type: 'line', data: ma10Data, xAxisIndex: 0, yAxisIndex: 0, symbol: 'none', smooth: true,
+          lineStyle: { width: 1, color: '#42a5f5' } },
+        { name: 'MA20', type: 'line', data: ma20Data, xAxisIndex: 0, yAxisIndex: 0, symbol: 'none', smooth: true,
+          lineStyle: { width: 1, color: '#ab47bc' } },
         { name: '成交量', type: 'bar', data: volumes, xAxisIndex: 1, yAxisIndex: 1 },
         { name: 'MACD', type: 'bar', data: macdBars, xAxisIndex: 2, yAxisIndex: 2 },
         { name: 'DIF', type: 'line', data: macdData.map(function(d) { return d.dif; }), xAxisIndex: 2, yAxisIndex: 2, symbol: 'none', lineStyle: { width: 1, color: '#ffca28' } },
@@ -309,7 +376,7 @@ object EChartsHtmlBuilder {
     html += '<div class="signal-head"><span class="signal-label ' + labelClass + '">' + signalReport.label + '</span><span class="signal-score">评分 ' + signalReport.score + ' / ' + signalReport.maxScore + '</span></div>';
     html += '<div class="signal-note">仅基于技术指标的观察信号，不构成投资建议。</div>';
     signalReport.reasons.forEach(function(reason) {
-      html += '<div class="signal-reason">' + reason + '</div>';
+      html += '<div class="signal-reason">' + escapeHtml(reason) + '</div>';
     });
     html += '</div>';
     html += '<div class="signal-section">';
@@ -317,7 +384,7 @@ object EChartsHtmlBuilder {
     html += '<div class="signal-head"><span class="signal-label ' + intradayClass + '">' + intradaySignalReport.label + '</span><span class="signal-score">置信度 ' + intradaySignalReport.confidence + '</span></div>';
     html += '<div class="signal-note">综合当前成交、内外盘、分时成交量、价格位置与MACD动能。</div>';
     intradaySignalReport.reasons.forEach(function(reason) {
-      html += '<div class="signal-reason">' + reason + '</div>';
+      html += '<div class="signal-reason">' + escapeHtml(reason) + '</div>';
     });
     html += '</div>';
     html += '</div>';
@@ -335,7 +402,7 @@ object EChartsHtmlBuilder {
     var html = '<table><thead><tr><th>时间</th><th>价格</th><th>手数</th><th>金额</th><th>方向</th></tr></thead><tbody>';
     rows.slice().reverse().forEach(function(row) {
       var cls = row.side === '买盘' ? 'buy' : (row.side === '卖盘' ? 'sell' : 'neutral');
-      html += '<tr><td>' + row.time + '</td><td>' + row.price.toFixed(2) + '</td><td>' + row.volume + '</td><td>' + formatAmount(row.amount) + '</td><td class="' + cls + '">' + row.side + '</td></tr>';
+      html += '<tr><td>' + escapeHtml(row.time) + '</td><td>' + row.price.toFixed(2) + '</td><td>' + row.volume + '</td><td>' + formatAmount(row.amount) + '</td><td class="' + cls + '">' + escapeHtml(row.side) + '</td></tr>';
     });
     html += '</tbody></table>';
     panel.innerHTML = html;
@@ -357,6 +424,12 @@ object EChartsHtmlBuilder {
     if (value >= 100000000) return (value / 100000000).toFixed(2) + '亿';
     if (value >= 10000) return (value / 10000).toFixed(2) + '万';
     return value.toFixed(0);
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function(ch) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+    });
   }
 
   renderWarnings();

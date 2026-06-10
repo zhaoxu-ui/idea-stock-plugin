@@ -17,13 +17,14 @@ internal data class HttpTransportSettings(
         }
 
         fun from(state: StockSettingsService.State): HttpTransportSettings {
-            val timeoutSeconds = state.requestTimeoutSeconds.coerceAtLeast(1).toLong()
-            val host = state.proxyHost.trim().takeIf { it.isNotEmpty() && state.proxyPort > 0 }
+            val timeoutSeconds = StockSettingsService.normalizeRequestTimeoutSeconds(state.requestTimeoutSeconds).toLong()
+            val port = StockSettingsService.normalizeProxyPort(state.proxyPort)
+            val host = state.proxyHost.trim().takeIf { it.isNotEmpty() && port > 0 }
             return HttpTransportSettings(
                 connectTimeout = Duration.ofSeconds(timeoutSeconds),
                 requestTimeout = Duration.ofSeconds(timeoutSeconds),
                 proxyHost = host,
-                proxyPort = if (host != null) state.proxyPort else null
+                proxyPort = if (host != null) port else null
             )
         }
     }

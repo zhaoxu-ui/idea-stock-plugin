@@ -3,6 +3,7 @@ package com.stockplugin.ui
 import com.intellij.ui.table.JBTable
 import com.stockplugin.data.StockQuote
 import com.stockplugin.service.StockSettingsService
+import java.awt.Color
 import java.awt.Component
 import java.awt.Font
 import javax.swing.JLabel
@@ -11,7 +12,9 @@ import javax.swing.ListSelectionModel
 import javax.swing.table.AbstractTableModel
 import javax.swing.table.DefaultTableCellRenderer
 
-class WatchlistTable : JBTable(WatchlistTableModel()) {
+class WatchlistTable(
+    redUpGreenDownProvider: () -> Boolean = { StockSettingsService.getInstance().redUpGreenDown }
+) : JBTable(WatchlistTableModel(redUpGreenDownProvider)) {
 
     private val model = getModel() as WatchlistTableModel
 
@@ -42,12 +45,17 @@ class WatchlistTable : JBTable(WatchlistTableModel()) {
         }
     }
 
-    fun updateQuotes(quotes: List<StockQuote>) {
+    fun updateQuotes(quotes: List<StockQuote>, forceRepaint: Boolean = false) {
         val selectedSymbol = getSelectedSymbol()
-        model.quotes = quotes
+        val selectedRow = selectedModelRow()
+        val changed = model.replaceQuotes(quotes)
+        if (!changed && !forceRepaint) return
         model.fireTableDataChanged()
         if (selectedSymbol != null) {
             selectSymbol(selectedSymbol)
+            if (getSelectedSymbol() == null && model.quotes.isNotEmpty()) {
+                selectModelRow(selectedRow.coerceIn(0, model.quotes.lastIndex))
+            }
         }
     }
 
@@ -68,31 +76,100 @@ class WatchlistTable : JBTable(WatchlistTableModel()) {
         }
     }
 
+    private fun selectModelRow(modelRow: Int) {
+        if (modelRow < 0 || modelRow >= model.quotes.size) return
+        val viewRow = convertRowIndexToView(modelRow)
+        if (viewRow >= 0) {
+            selectionModel.setSelectionInterval(viewRow, viewRow)
+        }
+    }
+
     private fun selectedModelRow(): Int {
         val row = selectedRow
         return if (row >= 0) convertRowIndexToModel(row) else -1
     }
 }
 
-class WatchlistTableModel : AbstractTableModel() {
+class WatchlistTableModel(
+    private val redUpGreenDownProvider: () -> Boolean = { StockSettingsService.getInstance().redUpGreenDown }
+) : AbstractTableModel() {
     var quotes: List<StockQuote> = emptyList()
+        private set
 
+    private var rows: List<WatchlistRow> = emptyList()
+    private var redUpGreenDown: Boolean? = null
     private val columns = arrayOf("代码", "名称", "当前价", "涨跌额", "涨跌幅", "更新时间")
 
-    override fun getRowCount(): Int = quotes.size
+    fun replaceQuotes(nextQuotes: List<StockQuote>): Boolean {
+        val nextRedUpGreenDown = redUpGreenDownProvider()
+        if (quotes == nextQuotes && redUpGreenDown == nextRedUpGreenDown) return false
+        quotes = nextQuotes
+        rows = nextQuotes.map { WatchlistRow.from(it, nextRedUpGreenDown) }
+        redUpGreenDown = nextRedUpGreenDown
+        return true
+    }
+
+    override fun getRowCount(): Int = rows.size
     override fun getColumnCount(): Int = columns.size
     override fun getColumnName(column: Int): String = columns[column]
 
     override fun getValueAt(rowIndex: Int, columnIndex: Int): Any {
-        val q = quotes[rowIndex]
+        val row = rows[rowIndex]
         return when (columnIndex) {
-            0 -> q.symbol
-            1 -> q.name
-            2 -> String.format("%.2f", q.price)
-            3 -> String.format("%+.2f", q.change)
-            4 -> String.format("%+.2f%%", q.changePercent)
-            5 -> if (q.updatedAt.length > 11) q.updatedAt.substring(11, minOf(19, q.updatedAt.length)) else q.updatedAt
+            0 -> row.symbol
+            1 -> row.name
+            2 -> row.price
+            3 -> row.change
+            4 -> row.changePercent
+            5 -> row.updatedAt
             else -> ""
+        }
+    }
+}
+
+internal data class WatchlistChangeCell(
+    val text: String,
+    val foreground: Color
+) {
+    override fun toString(): String = text
+}
+
+private data class WatchlistRow(
+    val symbol: String,
+    val name: String,
+    val price: String,
+    val change: WatchlistChangeCell,
+    val changePercent: WatchlistChangeCell,
+    val updatedAt: String
+) {
+    companion object {
+        fun from(quote: StockQuote, redUpGreenDown: Boolean): WatchlistRow {
+            return WatchlistRow(
+                symbol = quote.symbol,
+                name = quote.name,
+                price = String.format("%.2f", quote.price),
+                change = WatchlistChangeCell(
+                    String.format("%+.2f", quote.change),
+                    trendColor(quote.change, redUpGreenDown)
+                ),
+                changePercent = WatchlistChangeCell(
+                    String.format("%+.2f%%", quote.changePercent),
+                    trendColor(quote.changePercent, redUpGreenDown)
+                ),
+                updatedAt = if (quote.updatedAt.length > 11) {
+                    quote.updatedAt.substring(11, minOf(19, quote.updatedAt.length))
+                } else {
+                    quote.updatedAt
+                }
+            )
+        }
+
+        private fun trendColor(value: Double, redUpGreenDown: Boolean): Color {
+            return when {
+                value > 0 -> if (redUpGreenDown) UP_COLOR else DOWN_COLOR
+                value < 0 -> if (redUpGreenDown) DOWN_COLOR else UP_COLOR
+                else -> Color.GRAY
+            }
         }
     }
 }
@@ -105,16 +182,14 @@ class ChangeCellRenderer : DefaultTableCellRenderer() {
         label.horizontalAlignment = JLabel.RIGHT
         label.font = label.font.deriveFont(Font.PLAIN)
 
-        val settings = StockSettingsService.getInstance()
-        val text = value?.toString() ?: ""
-        val numValue = text.replace("[+%]".toRegex(), "").toDoubleOrNull() ?: 0.0
-
-        when {
-            numValue > 0 -> label.foreground = if (settings.redUpGreenDown) java.awt.Color(0xEF, 0x53, 0x50) else java.awt.Color(0x26, 0xA6, 0x9A)
-            numValue < 0 -> label.foreground = if (settings.redUpGreenDown) java.awt.Color(0x26, 0xA6, 0x9A) else java.awt.Color(0xEF, 0x53, 0x50)
-            else -> label.foreground = java.awt.Color.GRAY
+        if (value is WatchlistChangeCell) {
+            label.text = value.text
+            label.foreground = value.foreground
         }
 
         return label
     }
 }
+
+private val UP_COLOR = Color(0xEF, 0x53, 0x50)
+private val DOWN_COLOR = Color(0x26, 0xA6, 0x9A)

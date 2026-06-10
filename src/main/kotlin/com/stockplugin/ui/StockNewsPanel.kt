@@ -16,6 +16,7 @@ import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.JButton
@@ -24,6 +25,7 @@ import javax.swing.JPanel
 import javax.swing.JTabbedPane
 import javax.swing.JTextArea
 import javax.swing.SwingConstants
+import javax.swing.SwingUtilities
 
 class StockNewsPanel : JPanel(BorderLayout()) {
 
@@ -34,9 +36,11 @@ class StockNewsPanel : JPanel(BorderLayout()) {
     private val hotNewsPanel = newsListPanel()
     private val allNewsPanel = newsListPanel()
 
-    private var currentSymbol: String? = null
-    private var currentName: String = ""
+    @Volatile private var currentSymbol: String? = null
+    @Volatile private var currentName: String = ""
     private var loadJob: Job? = null
+    @Volatile private var disposed = false
+    private val requestSequence = AtomicLong(0)
 
     init {
         border = BorderFactory.createTitledBorder("资讯")
@@ -50,26 +54,37 @@ class StockNewsPanel : JPanel(BorderLayout()) {
     }
 
     fun loadNews(symbol: String, name: String, forceRefresh: Boolean = false) {
-        if (!forceRefresh && currentSymbol == symbol) return
+        if (disposed) return
+        if (!StockNewsLoadPolicy.shouldLoad(currentSymbol, currentName, symbol, name, forceRefresh)) return
+        val requestId = requestSequence.incrementAndGet()
         currentSymbol = symbol
         currentName = name
         loadJob?.cancel()
 
-        renderMessage(stockNewsPanel, "加载中...")
-        renderMessage(hotNewsPanel, "加载中...")
-        renderMessage(allNewsPanel, "加载中...")
+        runOnEdt {
+            renderMessage(stockNewsPanel, "加载中...")
+            renderMessage(hotNewsPanel, "加载中...")
+            renderMessage(allNewsPanel, "加载中...")
+        }
 
         loadJob = scope.launch {
-            val stockNews = async { service.getStockNews(symbol, name, 20) }
-            val hotNews = async { service.getHotNews(20) }
-            val allNews = async { service.getAllNews(20) }
+            val stockNews = async { service.getStockNews(symbol, name, 20, forceRefresh = forceRefresh) }
+            val hotNews = async { service.getHotNews(20, forceRefresh = forceRefresh) }
+            val allNews = async { service.getAllNews(20, forceRefresh = forceRefresh) }
 
             val stockResult = stockNews.await()
             val hotResult = hotNews.await()
             val allResult = allNews.await()
 
             ApplicationManager.getApplication().invokeLater {
-                if (currentSymbol != symbol) return@invokeLater
+                if (!StockAsyncRequestPolicy.shouldApply(
+                        requestId,
+                        requestSequence.get(),
+                        currentSymbol,
+                        symbol,
+                        disposed
+                    )
+                ) return@invokeLater
                 renderResult(stockNewsPanel, stockResult)
                 renderResult(hotNewsPanel, hotResult)
                 renderResult(allNewsPanel, allResult)
@@ -83,15 +98,20 @@ class StockNewsPanel : JPanel(BorderLayout()) {
     }
 
     fun clearNews() {
+        requestSequence.incrementAndGet()
         currentSymbol = null
         currentName = ""
         loadJob?.cancel()
-        renderMessage(stockNewsPanel, "选择一只股票查看资讯")
-        renderMessage(hotNewsPanel, "选择一只股票查看资讯")
-        renderMessage(allNewsPanel, "选择一只股票查看资讯")
+        runOnEdt {
+            renderMessage(stockNewsPanel, "选择一只股票查看资讯")
+            renderMessage(hotNewsPanel, "选择一只股票查看资讯")
+            renderMessage(allNewsPanel, "选择一只股票查看资讯")
+        }
     }
 
     fun dispose() {
+        disposed = true
+        requestSequence.incrementAndGet()
         scope.cancel()
     }
 
@@ -175,5 +195,25 @@ class StockNewsPanel : JPanel(BorderLayout()) {
             .replace("<", "&lt;")
             .replace(">", "&gt;")
             .replace("\"", "&quot;")
+    }
+
+    private fun runOnEdt(action: () -> Unit) {
+        if (SwingUtilities.isEventDispatchThread()) {
+            action()
+        } else {
+            ApplicationManager.getApplication().invokeLater(action)
+        }
+    }
+}
+
+internal object StockNewsLoadPolicy {
+    fun shouldLoad(
+        currentSymbol: String?,
+        currentName: String,
+        symbol: String,
+        name: String,
+        forceRefresh: Boolean
+    ): Boolean {
+        return forceRefresh || currentSymbol != symbol || currentName != name
     }
 }

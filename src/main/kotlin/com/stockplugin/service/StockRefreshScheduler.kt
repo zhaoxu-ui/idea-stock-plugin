@@ -2,10 +2,14 @@ package com.stockplugin.service
 
 import kotlinx.coroutines.*
 
-class StockRefreshScheduler {
+class StockRefreshScheduler(
+    private val isAutoRefreshTime: () -> Boolean = { TradingSession.isAutoRefreshTime() }
+) {
 
     companion object {
-        const val TRADING_REFRESH_INTERVAL_SECONDS: Int = 1
+        fun normalizeIntervalSeconds(intervalSeconds: Int): Int {
+            return StockSettingsService.normalizeRefreshIntervalSeconds(intervalSeconds)
+        }
     }
 
     private var refreshJob: Job? = null
@@ -18,17 +22,18 @@ class StockRefreshScheduler {
 
     fun start(intervalSeconds: Int) {
         stop()
-        if (intervalSeconds <= 0) return
+        val refreshIntervalSeconds = normalizeIntervalSeconds(intervalSeconds)
 
         refreshJob = scope.launch {
+            delay(refreshIntervalSeconds * 1000L)
             while (isActive) {
-                if (TradingSession.isAutoRefreshTime()) {
+                if (isAutoRefreshTime()) {
                     try {
                         onRefresh?.invoke()
                     } catch (_: Exception) {
                     }
                 }
-                delay(TRADING_REFRESH_INTERVAL_SECONDS * 1000L)
+                delay(refreshIntervalSeconds * 1000L)
             }
         }
     }

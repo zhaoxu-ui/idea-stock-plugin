@@ -1,5 +1,9 @@
 package com.stockplugin.data
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.net.InetSocketAddress
 import java.net.ProxySelector
 import java.net.URI
@@ -7,14 +11,16 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.Charset
+import java.util.concurrent.CompletionException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 internal interface HttpBodyClient {
     suspend fun getBody(urls: List<String>, symbol: String): String
 }
 
 internal class JavaHttpBodyClient : HttpBodyClient {
-    private var cachedClientSettings: HttpTransportSettings? = null
-    private var cachedClient: HttpClient? = null
+    @Volatile private var cachedClient: ClientCache? = null
 
     override suspend fun getBody(urls: List<String>, symbol: String): String {
         val transportSettings = HttpTransportSettings.currentOrDefault()
@@ -22,6 +28,7 @@ internal class JavaHttpBodyClient : HttpBodyClient {
         var lastError: Exception? = null
 
         urls.forEach { url ->
+            currentCoroutineContext().ensureActive()
             try {
                 val uri = URI.create(url)
                 val request = HttpRequest.newBuilder(uri)
@@ -31,7 +38,8 @@ internal class JavaHttpBodyClient : HttpBodyClient {
                     .header("Referer", refererFor(uri.host))
                     .GET()
                     .build()
-                val response = client.send(request, HttpResponse.BodyHandlers.ofByteArray())
+                val response = client.sendCancellable(request)
+                currentCoroutineContext().ensureActive()
                 if (response.statusCode() !in 200..299) {
                     lastError = RuntimeException("HTTP ${response.statusCode()}")
                     return@forEach
@@ -39,6 +47,11 @@ internal class JavaHttpBodyClient : HttpBodyClient {
                 val body = decodeBody(response, url)
                 if (body.isNotBlank()) return body
                 lastError = RuntimeException("empty response")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CancellationException("HTTP request interrupted")
             } catch (e: Exception) {
                 lastError = e
             }
@@ -65,9 +78,30 @@ internal class JavaHttpBodyClient : HttpBodyClient {
         return String(response.body(), charset)
     }
 
+    private suspend fun HttpClient.sendCancellable(request: HttpRequest): HttpResponse<ByteArray> {
+        return suspendCancellableCoroutine { continuation ->
+            val future = sendAsync(request, HttpResponse.BodyHandlers.ofByteArray())
+            continuation.invokeOnCancellation { future.cancel(true) }
+            future.whenComplete { response, error ->
+                if (!continuation.isActive) return@whenComplete
+                if (error == null) {
+                    continuation.resume(response)
+                } else {
+                    val cause = if (error is CompletionException && error.cause != null) error.cause!! else error
+                    if (cause is java.util.concurrent.CancellationException) {
+                        continuation.resumeWithException(CancellationException("HTTP request cancelled"))
+                    } else {
+                        continuation.resumeWithException(cause)
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized
     private fun clientFor(settings: HttpTransportSettings): HttpClient {
         val cached = cachedClient
-        if (cached != null && cachedClientSettings == settings) return cached
+        if (cached?.settings == settings) return cached.client
 
         val builder = HttpClient.newBuilder()
             .connectTimeout(settings.connectTimeout)
@@ -76,10 +110,9 @@ internal class JavaHttpBodyClient : HttpBodyClient {
             builder.proxy(ProxySelector.of(InetSocketAddress(settings.proxyHost, settings.proxyPort)))
         }
 
-        return builder.build().also {
-            cachedClientSettings = settings
-            cachedClient = it
-        }
+        val next = ClientCache(settings, builder.build())
+        cachedClient = next
+        return next.client
     }
 
     private fun refererFor(host: String?): String {
@@ -96,4 +129,9 @@ internal class JavaHttpBodyClient : HttpBodyClient {
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
                     "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
     }
+
+    private data class ClientCache(
+        val settings: HttpTransportSettings,
+        val client: HttpClient
+    )
 }

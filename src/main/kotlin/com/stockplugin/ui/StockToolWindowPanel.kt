@@ -20,10 +20,9 @@ import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.*
 
-class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
+class StockToolWindowPanel(_project: Project) : JPanel(BorderLayout()) {
 
     private val logger = Logger.getInstance(StockToolWindowPanel::class.java)
     private val watchlistService = WatchlistService.getInstance()
@@ -45,10 +44,17 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
     private val detailPanel = StockDetailPanel()
     private val chartPanel = StockChartPanel()
     private val newsPanel = StockNewsPanel()
+    private val smartPanel = StockSmartPanel(
+        project = _project,
+        onSymbolSelected = { symbol -> watchlistTable.selectSymbol(symbol) }
+    )
+    private val contentTabs = JTabbedPane()
 
     private val quotes = mutableMapOf<String, StockQuote>()
-    private val refreshing = AtomicBoolean(false)
-    private var disposed = false
+    private val refreshRequests = StockRefreshRequestState()
+    private val refreshFlags = StockToolWindowRefreshFlags()
+    private val searchSuppression = StockSearchSuppressionState()
+    @Volatile private var disposed = false
 
     // 搜索弹出框
     private val popupMenu = JPopupMenu().apply {
@@ -84,9 +90,9 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
         splitBottom.resizeWeight = 0.3
         splitBottom.dividerLocation = 120
         splitBottom.topComponent = detailScroll
-        val contentTabs = JTabbedPane()
         contentTabs.addTab("图表", chartPanel)
         contentTabs.addTab("资讯", newsPanel)
+        contentTabs.addTab("智能", smartPanel)
         splitBottom.bottomComponent = contentTabs
         bottomPanel.add(splitBottom, BorderLayout.CENTER)
 
@@ -123,25 +129,34 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
         watchlistTable.onStockSelected = { symbol ->
             val quote = quotes[symbol]
             detailPanel.updateQuote(quote)
-            chartPanel.loadCharts(symbol, quote?.name ?: symbol, quote?.previousClose ?: 0.0)
-            newsPanel.loadNews(symbol, quote?.name ?: symbol)
+            loadSelectedChart()
+            refreshSelectedNews()
+            smartPanel.setSelectedSymbol(symbol)
         }
 
-        scheduler.setRefreshCallback { refreshAll() }
+        contentTabs.addChangeListener {
+            when (contentTabs.selectedComponent) {
+                chartPanel -> loadSelectedChart()
+                newsPanel -> refreshSelectedNews()
+                smartPanel -> refreshSmartPanel()
+            }
+        }
+
+        scheduler.setRefreshCallback { refreshAll(queueIfBusy = false) }
         settingsConnection.subscribe(StockSettingsListener.TOPIC, object : StockSettingsListener {
             override fun settingsChanged() {
                 if (disposed) return
+                quoteService.invalidateMarketDataCaches()
+                smartPanel.clearSignalCache()
+                refreshFlags.requestSettingsRefresh()
                 scheduler.restart()
-                if (TradingSession.isAutoRefreshTime()) {
-                    refreshAll()
-                } else {
-                    refreshTable()
-                }
+                refreshAll(refreshNews = true)
             }
         })
     }
 
     private fun doSearch() {
+        if (!searchSuppression.consumeShouldSearch()) return
         val keyword = searchField.text.trim()
         if (keyword.length < 1) {
             popupMenu.isVisible = false
@@ -156,7 +171,14 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
 
             ApplicationManager.getApplication().invokeLater {
                 if (disposed) return@invokeLater
-                if (StockSearchPopupPolicy.shouldShowResults(searchField.text.trim(), keyword, results.size)) {
+                if (
+                    StockSearchPopupPolicy.shouldShowResults(
+                        currentKeyword = searchField.text.trim(),
+                        requestedKeyword = keyword,
+                        resultCount = results.size,
+                        anchorShowing = searchField.isShowing
+                    )
+                ) {
                     showSearchResults(results)
                 } else {
                     popupMenu.isVisible = false
@@ -171,6 +193,7 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
             val display = "${item.symbol} - ${item.name} (${item.market})"
             val menuItem = JMenuItem(display)
             menuItem.addActionListener {
+                searchSuppression.suppressNext()
                 searchField.text = item.symbol
                 popupMenu.isVisible = false
                 addStock(item.quoteId ?: item.symbol)
@@ -201,9 +224,19 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
             ApplicationManager.getApplication().invokeLater {
                 if (disposed) return@invokeLater
                 result.onSuccess {
-                    watchlistService.addSymbol(symbol)
-                    searchField.text = ""
-                    refreshAll()
+                    val added = watchlistService.addSymbol(symbol)
+                    if (StockAddResultPolicy.shouldClearSearchAfterAdd(added)) {
+                        searchField.text = ""
+                    }
+                    if (StockAddResultPolicy.shouldRefreshAfterAdd(added)) {
+                        refreshAll()
+                    } else {
+                        Messages.showInfoMessage(
+                            this@StockToolWindowPanel,
+                            "$symbol 已在自选股中，或自选股数量已达到上限。",
+                            "未添加"
+                        )
+                    }
                 }.onFailure {
                     Messages.showErrorDialog(
                         this@StockToolWindowPanel,
@@ -235,57 +268,135 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
             chartPanel.clearChart()
             newsPanel.clearNews()
             refreshTable()
+            smartPanel.clearSmartData()
+            refreshSmartPanel(forceRefresh = true)
         }
     }
 
-    private fun refreshAll(refreshNews: Boolean = false) {
-        if (!refreshing.compareAndSet(false, true)) return
+    private fun refreshAll(refreshNews: Boolean = false, queueIfBusy: Boolean = true) {
+        if (!refreshRequests.tryStart(refreshNews, queueIfBusy)) return
 
         scope.launch {
-            val symbols = watchlistService.watchlist
-            val results = quoteService.refreshAllQuotes(symbols)
-            if (disposed) { refreshing.set(false); return@launch }
-            ApplicationManager.getApplication().invokeLater {
-                if (!disposed) {
-                    val searchActive = StockSearchFocusPolicy.isSearchActive(
-                        searchHasFocus = searchField.isFocusOwner,
-                        searchPopupVisible = popupMenu.isVisible
-                    )
-                    results.forEach { (symbol, result) ->
-                        result.onSuccess { quotes[symbol] = it }
-                            .onFailure { logger.warn("Refresh quote failed for $symbol", it) }
-                    }
-                    refreshTable()
-                    val selected = watchlistTable.getSelectedSymbol()
-                    if (selected != null) {
-                        detailPanel.updateQuote(quotes[selected])
-                        if (StockSearchFocusPolicy.shouldRefreshChartRealtime(searchActive)) {
-                            chartPanel.refreshRealtime(
-                                selected,
-                                quotes[selected]?.name ?: selected,
-                                quotes[selected]?.previousClose ?: 0.0
+            var releaseOnExit = true
+            try {
+                val symbols = watchlistService.watchlist
+                val results = quoteService.refreshAllQuotes(symbols)
+                if (disposed) {
+                    return@launch
+                }
+                ApplicationManager.getApplication().invokeLater {
+                    try {
+                        if (!disposed) {
+                            val searchActive = StockSearchFocusPolicy.isSearchActive(
+                                searchHasFocus = searchField.isFocusOwner,
+                                searchPopupVisible = popupMenu.isVisible
                             )
+                            results.forEach { (symbol, result) ->
+                                result.onSuccess { quotes[symbol] = it }
+                                    .onFailure { logger.warn("Refresh quote failed for $symbol", it) }
+                            }
+                            val forceState = refreshFlags.consumeAfterQuoteRefresh(
+                                refreshNews = refreshNews,
+                                chartTabSelected = contentTabs.selectedComponent == chartPanel
+                            )
+                            refreshTable(forceRepaint = forceState.forceTableRepaint)
+                            val selected = watchlistTable.getSelectedSymbol()
+                            if (selected != null) {
+                                detailPanel.updateQuote(quotes[selected])
+                                if (forceState.forceFullChartRefresh) {
+                                    loadSelectedChart(forceRefresh = true)
+                                } else if (
+                                    StockChartRefreshPolicy.shouldRefreshChart(
+                                        chartTabSelected = contentTabs.selectedComponent == chartPanel
+                                    ) &&
+                                    StockSearchFocusPolicy.shouldRefreshChartRealtime(searchActive)
+                                ) {
+                                    chartPanel.refreshRealtime(
+                                        selected,
+                                        quotes[selected]?.name ?: selected,
+                                        quotes[selected]?.previousClose ?: 0.0
+                                    )
+                                }
+                                refreshSelectedNews(forceRefresh = refreshNews)
+                            }
+                            refreshSmartPanel(forceRefresh = forceState.forceSmartRefresh)
+                            if (searchActive) {
+                                SwingUtilities.invokeLater {
+                                    if (!disposed) searchField.requestFocusInWindow()
+                                }
+                            }
                         }
-                        if (refreshNews) {
-                            newsPanel.refreshNews()
-                        }
-                    }
-                    if (searchActive) {
-                        SwingUtilities.invokeLater {
-                            if (!disposed) searchField.requestFocusInWindow()
-                        }
+                    } finally {
+                        finishRefreshAndRunPending()
                     }
                 }
-                refreshing.set(false)
+                releaseOnExit = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn("Refresh quotes failed", e)
+            } finally {
+                if (releaseOnExit) finishRefreshAndRunPending()
             }
         }
     }
 
-    private fun refreshTable() {
+    private fun finishRefreshAndRunPending() {
+        val pendingRefreshNews = refreshRequests.finishAndConsumePendingRefreshNews()
+        if (!disposed && pendingRefreshNews != null) {
+            refreshAll(refreshNews = pendingRefreshNews)
+        }
+    }
+
+    private fun refreshTable(forceRepaint: Boolean = false) {
         val sortedQuotes = watchlistService.watchlist.map { symbol ->
             quotes[symbol] ?: emptyQuote(symbol)
         }
-        watchlistTable.updateQuotes(sortedQuotes)
+        watchlistTable.updateQuotes(sortedQuotes, forceRepaint)
+    }
+
+    private fun refreshSmartPanel(forceRefresh: Boolean = false) {
+        if (!StockSmartRefreshPolicy.shouldRefreshSmartTab(
+                smartTabSelected = contentTabs.selectedComponent == smartPanel,
+                forceRefresh = forceRefresh
+            )
+        ) return
+        smartPanel.refreshSmartData(
+            symbols = watchlistService.watchlist,
+            quotes = quotes.toMap(),
+            forceRefresh = forceRefresh
+        )
+    }
+
+    private fun loadSelectedChart(forceRefresh: Boolean = false) {
+        if (!StockChartRefreshPolicy.shouldRefreshChart(contentTabs.selectedComponent == chartPanel)) return
+        val pendingForceRefresh = refreshFlags.consumeChartRefreshWhenVisible()
+        val selected = watchlistTable.getSelectedSymbol() ?: return
+        val quote = quotes[selected]
+        chartPanel.loadCharts(
+            selected,
+            quote?.name ?: selected,
+            quote?.previousClose ?: 0.0,
+            forceRefresh = forceRefresh || pendingForceRefresh
+        )
+    }
+
+    private fun refreshSelectedNews(forceRefresh: Boolean = false) {
+        val newsTabSelected = contentTabs.selectedComponent == newsPanel
+        if (StockNewsRefreshPolicy.shouldClearHiddenNews(newsTabSelected, forceRefresh)) {
+            newsPanel.clearNews()
+            refreshFlags.requestNewsRefreshWhenVisible()
+            return
+        }
+        if (!StockNewsRefreshPolicy.shouldLoadNewsTab(newsTabSelected)) return
+        val selected = watchlistTable.getSelectedSymbol() ?: return
+        val quote = quotes[selected]
+        val pendingForceRefresh = refreshFlags.consumeNewsRefreshWhenVisible()
+        newsPanel.loadNews(
+            selected,
+            quote?.name ?: selected,
+            forceRefresh = forceRefresh || pendingForceRefresh
+        )
     }
 
     private fun emptyQuote(symbol: String): StockQuote {
@@ -313,13 +424,101 @@ class StockToolWindowPanel(project: Project) : JPanel(BorderLayout()) {
 
     fun dispose() {
         disposed = true
+        searchJob?.cancel()
+        if (StockSearchPopupCleanupPolicy.shouldCleanup(popupMenu.isVisible, popupMenu.componentCount)) {
+            popupMenu.isVisible = false
+            popupMenu.removeAll()
+        }
         settingsConnection.disconnect()
         scheduler.destroy()
         scope.cancel()
+        refreshRequests.reset()
         chartPanel.dispose()
         newsPanel.dispose()
+        smartPanel.dispose()
     }
 }
+
+internal object StockSmartRefreshPolicy {
+    fun shouldRefreshSmartTab(smartTabSelected: Boolean, forceRefresh: Boolean): Boolean {
+        return smartTabSelected || forceRefresh
+    }
+}
+
+internal object StockNewsRefreshPolicy {
+    fun shouldLoadNewsTab(newsTabSelected: Boolean): Boolean {
+        return newsTabSelected
+    }
+
+    fun shouldClearHiddenNews(newsTabSelected: Boolean, forceRefresh: Boolean): Boolean {
+        return forceRefresh && !newsTabSelected
+    }
+}
+
+internal object StockChartRefreshPolicy {
+    fun shouldRefreshChart(chartTabSelected: Boolean): Boolean {
+        return chartTabSelected
+    }
+}
+
+internal class StockToolWindowRefreshFlags {
+    private var forceFullChartRefresh = false
+    private var forceSmartRefresh = false
+    private var forceNewsRefresh = false
+    private var forceTableRepaint = false
+
+    @Synchronized
+    fun requestSettingsRefresh() {
+        forceFullChartRefresh = true
+        forceSmartRefresh = true
+        forceTableRepaint = true
+    }
+
+    @Synchronized
+    fun consumeAfterQuoteRefresh(
+        refreshNews: Boolean,
+        chartTabSelected: Boolean
+    ): StockToolWindowRefreshForces {
+        val pendingChartRefresh = forceFullChartRefresh
+        val chartRefreshToApply = pendingChartRefresh && chartTabSelected
+        val forces = StockToolWindowRefreshForces(
+            forceFullChartRefresh = chartRefreshToApply,
+            forceTableRepaint = forceTableRepaint,
+            forceSmartRefresh = forceSmartRefresh
+        )
+        if (chartTabSelected) {
+            forceFullChartRefresh = false
+        }
+        forceSmartRefresh = false
+        forceTableRepaint = false
+        return forces
+    }
+
+    @Synchronized
+    fun consumeChartRefreshWhenVisible(): Boolean {
+        val forceRefresh = forceFullChartRefresh
+        forceFullChartRefresh = false
+        return forceRefresh
+    }
+
+    @Synchronized
+    fun requestNewsRefreshWhenVisible() {
+        forceNewsRefresh = true
+    }
+
+    @Synchronized
+    fun consumeNewsRefreshWhenVisible(): Boolean {
+        val forceRefresh = forceNewsRefresh
+        forceNewsRefresh = false
+        return forceRefresh
+    }
+}
+
+internal data class StockToolWindowRefreshForces(
+    val forceFullChartRefresh: Boolean,
+    val forceTableRepaint: Boolean,
+    val forceSmartRefresh: Boolean
+)
 
 internal object StockSearchFocusPolicy {
     fun isSearchActive(searchHasFocus: Boolean, searchPopupVisible: Boolean): Boolean {
@@ -332,7 +531,80 @@ internal object StockSearchFocusPolicy {
 }
 
 internal object StockSearchPopupPolicy {
-    fun shouldShowResults(currentKeyword: String, requestedKeyword: String, resultCount: Int): Boolean {
-        return currentKeyword == requestedKeyword && resultCount > 0
+    fun shouldShowResults(
+        currentKeyword: String,
+        requestedKeyword: String,
+        resultCount: Int,
+        anchorShowing: Boolean = true
+    ): Boolean {
+        return anchorShowing && currentKeyword == requestedKeyword && resultCount > 0
+    }
+}
+
+internal object StockSearchPopupCleanupPolicy {
+    fun shouldCleanup(popupVisible: Boolean, itemCount: Int): Boolean {
+        return popupVisible || itemCount > 0
+    }
+}
+
+internal class StockSearchSuppressionState {
+    private var suppressNextSearch = false
+
+    @Synchronized
+    fun suppressNext() {
+        suppressNextSearch = true
+    }
+
+    @Synchronized
+    fun consumeShouldSearch(): Boolean {
+        if (!suppressNextSearch) return true
+        suppressNextSearch = false
+        return false
+    }
+}
+
+internal object StockAddResultPolicy {
+    fun shouldClearSearchAfterAdd(addSucceeded: Boolean): Boolean {
+        return addSucceeded
+    }
+
+    fun shouldRefreshAfterAdd(addSucceeded: Boolean): Boolean {
+        return addSucceeded
+    }
+}
+
+internal class StockRefreshRequestState {
+    private var active = false
+    private var pending = false
+    private var pendingRefreshNews = false
+
+    @Synchronized
+    fun tryStart(refreshNews: Boolean, queueIfBusy: Boolean = true): Boolean {
+        if (active) {
+            if (queueIfBusy) {
+                pending = true
+                pendingRefreshNews = pendingRefreshNews || refreshNews
+            }
+            return false
+        }
+        active = true
+        return true
+    }
+
+    @Synchronized
+    fun finishAndConsumePendingRefreshNews(): Boolean? {
+        active = false
+        if (!pending) return null
+        val refreshNews = pendingRefreshNews
+        pending = false
+        pendingRefreshNews = false
+        return refreshNews
+    }
+
+    @Synchronized
+    fun reset() {
+        active = false
+        pending = false
+        pendingRefreshNews = false
     }
 }

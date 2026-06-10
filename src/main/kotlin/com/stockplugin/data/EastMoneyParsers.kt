@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlin.math.pow
 
 internal object EastMoneyParsers {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -42,11 +43,12 @@ internal object EastMoneyParsers {
 
         val name = d.str("f58") ?: normalizedSymbol
         val rawPrice = d.int("f43")
-        val prevClose = d.int("f60").let { if (it != 0) it / 100.0 else 0.0 }
-        val price = rawPrice.let { if (it > 0) it / 100.0 else prevClose }
-        val open = d.int("f46").let { if (it > 0) it / 100.0 else price }
-        val high = d.int("f44").let { if (it > 0) it / 100.0 else price }
-        val low = d.int("f45").let { if (it > 0) it / 100.0 else price }
+        val priceScale = 10.0.pow(d.optionalInt("f59")?.takeIf { it in 0..6 } ?: 2)
+        val prevClose = d.int("f60").let { if (it != 0) it / priceScale else 0.0 }
+        val price = rawPrice.let { if (it > 0) it / priceScale else prevClose }
+        val open = d.int("f46").let { if (it > 0) it / priceScale else price }
+        val high = d.int("f44").let { if (it > 0) it / priceScale else price }
+        val low = d.int("f45").let { if (it > 0) it / priceScale else price }
         val volume = d.long("f47")
         val amount = d.double("f48")
         val change = price - prevClose
@@ -73,18 +75,18 @@ internal object EastMoneyParsers {
     fun parseKLine(body: String, limit: Int): List<KLinePoint> {
         val root = parseJsonObject(body)
         val klines = root["data"]?.jsonObject?.get("klines")?.jsonArray ?: return emptyList()
-        return klines.takeLast(limit).mapNotNull { elem ->
+        return klines.mapNotNull { elem ->
             val parts = elem.jsonPrimitive.content.split(",")
             if (parts.size < 6) return@mapNotNull null
             KLinePoint(
                 time = parts[0],
-                open = parts[1].toDoubleOrNull() ?: 0.0,
-                close = parts[2].toDoubleOrNull() ?: 0.0,
-                high = parts[3].toDoubleOrNull() ?: 0.0,
-                low = parts[4].toDoubleOrNull() ?: 0.0,
-                volume = parts[5].toLongOrNull() ?: 0L
+                open = parts[1].toDoubleOrNull() ?: return@mapNotNull null,
+                close = parts[2].toDoubleOrNull() ?: return@mapNotNull null,
+                high = parts[3].toDoubleOrNull() ?: return@mapNotNull null,
+                low = parts[4].toDoubleOrNull() ?: return@mapNotNull null,
+                volume = parts[5].toLongOrNull() ?: return@mapNotNull null
             )
-        }
+        }.takeLast(limit)
     }
 
     fun parseIntraday(body: String): List<IntradayPoint> {
@@ -96,14 +98,14 @@ internal object EastMoneyParsers {
     fun parseIntradayRows(rows: List<String>): List<IntradayPoint> {
         return rows.mapNotNull { row ->
             val parts = row.split(",")
-            if (parts.size < 5) return@mapNotNull null
+            if (parts.size < 6) return@mapNotNull null
             val timeFull = parts[0]
             val timeShort = if (timeFull.length >= 16) timeFull.substring(11, 16) else timeFull
             if (!isContinuousIntradayTime(timeShort)) return@mapNotNull null
             IntradayPoint(
                 time = timeShort,
                 price = parts[1].toDoubleOrNull() ?: return@mapNotNull null,
-                volume = parts[4].toLongOrNull() ?: 0L
+                volume = parts[5].toLongOrNull() ?: 0L
             )
         }
     }
@@ -119,7 +121,7 @@ internal object EastMoneyParsers {
     fun parseLatestTradeRows(rows: List<String>, limit: Int): List<TradeDetail> {
         return rows
             .mapNotNull(::parseTradeRow)
-            .filter { it.time >= "09:30:00" }
+            .filter { isContinuousTradeTime(it.time) }
             .sortedBy { it.time }
             .takeLast(limit)
     }
@@ -137,7 +139,13 @@ internal object EastMoneyParsers {
     }
 
     fun isContinuousIntradayTime(time: String): Boolean {
-        return time >= "09:30" && time <= "15:00"
+        return (time >= "09:30" && time <= "11:30") ||
+                (time >= "13:00" && time <= "15:00")
+    }
+
+    private fun isContinuousTradeTime(time: String): Boolean {
+        return (time >= "09:30:00" && time <= "11:30:59") ||
+                (time >= "13:00:00" && time < "14:57:00")
     }
 
     private fun parseTradeRows(body: String): List<String> {
@@ -180,6 +188,12 @@ internal object EastMoneyParsers {
         val v = this[key]
         if (v == null || v is JsonNull) return 0
         return v.jsonPrimitive.intOrNull ?: 0
+    }
+
+    private fun JsonObject.optionalInt(key: String): Int? {
+        val v = this[key]
+        if (v == null || v is JsonNull) return null
+        return v.jsonPrimitive.intOrNull
     }
 
     private fun JsonObject.long(key: String): Long {

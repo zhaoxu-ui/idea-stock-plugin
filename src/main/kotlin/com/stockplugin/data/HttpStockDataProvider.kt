@@ -1,6 +1,7 @@
 package com.stockplugin.data
 
 import io.ktor.http.encodeURLParameter
+import kotlinx.coroutines.CancellationException
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -16,7 +17,8 @@ class HttpStockDataProvider internal constructor(
                     "?input=${keyword.encodeURLParameter()}" +
                     "&type=14&token=D43BF722C8E33BDC906FB84D85E326E8&count=20"
             EastMoneyParsers.parseSearchResults(bodyClient.getBody(listOf(url), keyword))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            rethrowIfCancellation(e)
             emptyList()
         }
     }
@@ -27,6 +29,7 @@ class HttpStockDataProvider internal constructor(
         try {
             return getEastMoneyQuote(normalized)
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             eastMoneyError = e
         }
 
@@ -39,7 +42,7 @@ class HttpStockDataProvider internal constructor(
     private suspend fun getEastMoneyQuote(normalized: String): StockQuote {
         val secid = StockSymbolResolver.toEastMoneySecid(normalized)
         val query = "?secid=$secid" +
-                "&fields=f43,f44,f45,f46,f47,f48,f57,f58,f60,f169,f170" +
+                "&fields=f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f169,f170" +
                 "&ut=fa5fd1943c7b386f172d6893dbfba10b"
         val body = bodyClient.getBody(
             listOf(
@@ -71,13 +74,15 @@ class HttpStockDataProvider internal constructor(
             val points = getEastMoneyKLine(normalized, period, limit)
             if (points.isNotEmpty()) return points
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             eastMoneyError = e
         }
 
         try {
             val fallback = getTencentKLine(normalized, period, limit)
             if (fallback.isNotEmpty()) return fallback
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            rethrowIfCancellation(e)
         }
 
         if (eastMoneyError != null) throw RuntimeException("K线无数据: $normalized", eastMoneyError)
@@ -92,19 +97,22 @@ class HttpStockDataProvider internal constructor(
             val points = getEastMoneyIntraday(normalized)
             if (points.isNotEmpty()) return points
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             eastMoneyError = e
         }
 
         try {
             val fallback = getTencentIntraday(normalized)
             if (fallback.isNotEmpty()) return fallback
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            rethrowIfCancellation(e)
         }
 
         try {
             val sinaFallback = getSinaIntraday(normalized)
             if (sinaFallback.isNotEmpty()) return sinaFallback
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            rethrowIfCancellation(e)
         }
 
         if (eastMoneyError != null) throw RuntimeException("分时无数据: $normalized", eastMoneyError)
@@ -119,10 +127,16 @@ class HttpStockDataProvider internal constructor(
 
     override suspend fun getAuctionDetails(symbol: String): List<TradeDetail> {
         val normalized = StockSymbolResolver.normalize(symbol)
-        val opening = getEastMoneyTradeDetails(normalized, position = "0", limit = 240, takeLatest = false)
+        val opening = try {
+            getEastMoneyTradeDetails(normalized, position = "0", limit = 240, takeLatest = false)
+        } catch (e: Exception) {
+            rethrowIfCancellation(e)
+            emptyList()
+        }
         val closing = try {
             getEastMoneyTradeDetails(normalized, position = "-1000", limit = 1000, takeLatest = false)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            rethrowIfCancellation(e)
             emptyList()
         }
         return (opening + closing)
@@ -273,10 +287,12 @@ class HttpStockDataProvider internal constructor(
     }
 
     private suspend fun getXueqiuSearchNews(symbol: String, name: String, limit: Int): List<NewsItem> {
-        val keyword = name.takeIf { it.isNotBlank() && it != symbol } ?: pureAStockCode(symbol) ?: symbol
+        val stockCode = pureAStockCode(symbol)
+        val keyword = name.takeIf { it.isNotBlank() && it != symbol } ?: stockCode ?: symbol
         val url = "https://xueqiu.com/query/v1/search/status.json" +
                 "?q=${keyword.encodeURLParameter()}&count=${limit.coerceIn(1, 20)}&page=1"
         return NewsParsers.parseXueqiuNews(bodyClient.getBody(listOf(url), symbol), limit)
+            .filter { item -> matchesStockNews(item, stockCode, name) }
     }
 
     private suspend fun getXueqiuHotNews(limit: Int): List<NewsItem> {
@@ -289,22 +305,55 @@ class HttpStockDataProvider internal constructor(
         sources: List<suspend (remaining: Int) -> List<NewsItem>>
     ): List<NewsItem> {
         val items = mutableListOf<NewsItem>()
-        sources.forEach { source ->
-            val remaining = limit - NewsParsers.dedupe(items).size
-            if (remaining <= 0) return@forEach
-            val more = runCatching { source(remaining) }.getOrDefault(emptyList())
-            if (more.isNotEmpty()) items.addAll(more)
+        val seenKeys = mutableSetOf<String>()
+        for (source in sources) {
+            val more = try {
+                source(limit)
+            } catch (e: Exception) {
+                rethrowIfCancellation(e)
+                emptyList()
+            }
+            for (item in more) {
+                val key = NewsParsers.dedupeKey(item)
+                if (seenKeys.add(key)) {
+                    items.add(item)
+                }
+            }
         }
-        return NewsParsers.dedupe(items).take(limit)
+        return NewsParsers.sortNewestFirst(items).take(limit)
     }
 
     private fun pureAStockCode(symbol: String): String? {
         val normalized = StockSymbolResolver.normalize(symbol)
-        val code = if (normalized.contains(".")) normalized.substringAfterLast(".") else normalized
+        val code = if (normalized.contains(".")) {
+            val market = normalized.substringBefore(".")
+            val marketCode = normalized.substringAfterLast(".")
+            if (isIndexSecid(market, marketCode) || market !in A_SHARE_MARKETS) return null
+            marketCode
+        } else {
+            normalized
+        }
         return code.takeIf { it.length == 6 && it.all(Char::isDigit) }
+    }
+
+    private fun isIndexSecid(market: String, code: String): Boolean {
+        return (market == "1" && code.length == 6 && code.startsWith("000")) ||
+                (market == "0" && code.length == 6 && code.startsWith("399"))
+    }
+
+    private fun matchesStockNews(item: NewsItem, stockCode: String?, stockName: String): Boolean {
+        val text = "${item.title} ${item.summary}"
+        val name = stockName.trim()
+        return (stockCode != null && text.contains(stockCode)) ||
+                (name.length >= 2 && text.contains(name))
     }
 
     companion object {
         private val TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        private val A_SHARE_MARKETS = setOf("0", "1")
+
+        private fun rethrowIfCancellation(e: Exception) {
+            if (e is CancellationException) throw e
+        }
     }
 }

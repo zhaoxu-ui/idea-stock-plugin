@@ -19,18 +19,18 @@ internal object TencentParsers {
             ?.jsonArray
             ?: return emptyList()
 
-        return rows.takeLast(limit).mapNotNull { elem ->
+        return rows.mapNotNull { elem ->
             val values = elem.jsonArray.take(6).map { it.jsonPrimitive.content }
             if (values.size < 6) return@mapNotNull null
             KLinePoint(
                 time = values[0],
-                open = values[1].toDoubleOrNull() ?: 0.0,
-                close = values[2].toDoubleOrNull() ?: 0.0,
-                high = values[3].toDoubleOrNull() ?: 0.0,
-                low = values[4].toDoubleOrNull() ?: 0.0,
-                volume = values[5].toDoubleOrNull()?.toLong() ?: 0L
+                open = values[1].toDoubleOrNull() ?: return@mapNotNull null,
+                close = values[2].toDoubleOrNull() ?: return@mapNotNull null,
+                high = values[3].toDoubleOrNull() ?: return@mapNotNull null,
+                low = values[4].toDoubleOrNull() ?: return@mapNotNull null,
+                volume = values[5].toDoubleOrNull()?.toLong() ?: return@mapNotNull null
             )
-        }
+        }.takeLast(limit)
     }
 
     fun parseIntraday(body: String, marketSymbol: String): List<IntradayPoint> {
@@ -53,12 +53,13 @@ internal object TencentParsers {
         return rows.mapNotNull { row ->
             val parts = row.trim().split(Regex("\\s+"))
             if (parts.size < 3) return@mapNotNull null
-            val cumulativeVolume = parts[2].toDoubleOrNull()?.toLong() ?: 0L
+            val price = parts[1].toDoubleOrNull() ?: return@mapNotNull null
+            val cumulativeVolume = parts[2].toDoubleOrNull()?.toLong() ?: return@mapNotNull null
             val minuteVolume = (cumulativeVolume - previousCumulativeVolume).coerceAtLeast(0L)
             previousCumulativeVolume = cumulativeVolume
             IntradayPoint(
                 time = formatMinute(parts[0]),
-                price = parts[1].toDoubleOrNull() ?: return@mapNotNull null,
+                price = price,
                 volume = minuteVolume
             )
         }

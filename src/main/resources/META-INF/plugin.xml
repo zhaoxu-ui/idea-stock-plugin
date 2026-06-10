@@ -11,6 +11,9 @@
         <applicationService serviceImplementation="com.stockplugin.service.WatchlistService"/>
         <applicationService serviceImplementation="com.stockplugin.service.StockSettingsService"/>
         <applicationService serviceImplementation="com.stockplugin.service.StockQuoteService"/>
+        <applicationService serviceImplementation="com.stockplugin.service.StockAiAnalysisService"/>
+
+        <notificationGroup id="Stock Quote Alerts" displayType="BALLOON"/>
 
         <applicationConfigurable parentId="tools"
                                  instance="com.stockplugin.ui.StockSettingsConfigurable"

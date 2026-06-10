@@ -9,6 +9,11 @@ plugins {
     id("org.jetbrains.intellij.platform.settings") version "2.16.0" apply false
 }
 
+val localIdePath = providers.gradleProperty("ideaLocalPath")
+    .orElse(providers.environmentVariable("IDEA_LOCAL_PATH"))
+    .orElse("/Applications/IntelliJ IDEA.app")
+    .get()
+
 group = "com.stockplugin"
 version = "1.0.0"
 
@@ -28,7 +33,7 @@ kotlin {
 
 dependencies {
     intellijPlatform {
-        local("/Applications/IntelliJ IDEA.app")
+        local(localIdePath)
         testFramework(Platform)
     }
 
@@ -58,7 +63,8 @@ intellijPlatform {
                 <li>Manage a watchlist of favorite stocks</li>
                 <li>View real-time prices and change percentages</li>
                 <li>View detailed charts (Intraday, Daily/Weekly/Monthly K-Line) powered by ECharts</li>
-                <li>Configurable auto-refresh, color schemes, and data source</li>
+                <li>Optional OpenAI-compatible cloud AI interpretation for smart watch analysis</li>
+                <li>Configurable auto-refresh, color schemes, data mode, timeout, and proxy</li>
             </ul>
         """.trimIndent()
         ideaVersion {
