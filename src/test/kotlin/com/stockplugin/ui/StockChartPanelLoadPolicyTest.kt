@@ -4,10 +4,19 @@ import com.stockplugin.data.IntradayPoint
 import com.stockplugin.data.TradeDetail
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class StockChartPanelLoadPolicyTest {
+
+    @Test
+    fun `chart browser is configured for immediate creation to avoid blank delayed browser`() {
+        val options = StockChartBrowserFactory.creationOptions
+
+        assertTrue(options.createImmediately)
+        assertEquals("about:blank", options.initialUrl)
+    }
 
     @Test
     fun `reloads same symbol when force refresh is requested`() {
@@ -236,4 +245,5 @@ class StockChartPanelLoadPolicyTest {
             side = "买盘"
         )
     }
+
 }

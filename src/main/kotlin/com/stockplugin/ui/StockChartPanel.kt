@@ -5,6 +5,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.ui.JBColor
 import com.intellij.ui.jcef.JBCefApp
 import com.intellij.ui.jcef.JBCefBrowser
+import com.intellij.ui.jcef.JBCefBrowserBuilder
 import com.stockplugin.chart.EChartsHtmlBuilder
 import com.stockplugin.data.*
 import com.stockplugin.service.StockQuoteService
@@ -48,8 +49,9 @@ class StockChartPanel : JPanel(BorderLayout()) {
         container.add(errorLabel, "error")
 
         if (JBCefApp.isSupported()) {
-            browser = JBCefBrowser()
+            browser = StockChartBrowserFactory.createBrowser()
             container.add(browser!!.component, "browser")
+            browser!!.loadHTML(StockChartPlaceholderHtml.selectStock)
             cardLayout.show(container, "browser")
         } else {
             cardLayout.show(container, "error")
@@ -249,7 +251,7 @@ class StockChartPanel : JPanel(BorderLayout()) {
         loadJob?.cancel()
         realtimeJob?.cancel()
         runOnEdt {
-            browser?.loadHTML("<html><body style='background:#2b2b2b;color:#bbb;display:flex;align-items:center;justify-content:center;height:100%'><div>选择一只股票查看图表</div></body></html>")
+            browser?.loadHTML(StockChartPlaceholderHtml.selectStock)
         }
     }
 
@@ -267,6 +269,38 @@ class StockChartPanel : JPanel(BorderLayout()) {
             ApplicationManager.getApplication().invokeLater(action)
         }
     }
+}
+
+internal object StockChartBrowserFactory {
+    val creationOptions = StockChartBrowserCreationOptions(
+        initialUrl = "about:blank",
+        createImmediately = true
+    )
+
+    fun configureBuilder(builder: JBCefBrowserBuilder): JBCefBrowserBuilder {
+        return builder
+            .setUrl(creationOptions.initialUrl)
+            .setCreateImmediately(creationOptions.createImmediately)
+    }
+
+    fun createBrowser(): JBCefBrowser {
+        return configureBuilder(JBCefBrowser.createBuilder()).build()
+    }
+}
+
+internal data class StockChartBrowserCreationOptions(
+    val initialUrl: String,
+    val createImmediately: Boolean
+)
+
+private object StockChartPlaceholderHtml {
+    val selectStock: String = """
+        <html>
+        <body style="margin:0;background:#2b2b2b;color:#bbb;display:flex;align-items:center;justify-content:center;height:100%;font-family:-apple-system,sans-serif;">
+        <div>选择一只股票查看图表</div>
+        </body>
+        </html>
+    """.trimIndent()
 }
 
 internal object StockChartPanelLoadPolicy {
